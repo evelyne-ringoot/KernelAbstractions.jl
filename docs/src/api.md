@@ -22,6 +22,34 @@
 @groupscan
 ```
 
+### [Tensor cores (MXUs)](@id api_mxu)
+
+See [Tensor cores](@ref mxu). Public, but not exported.
+
+```@docs
+KernelAbstractions.MXUConfig
+KernelAbstractions.mxu_config
+KernelAbstractions.mxu_shapes
+KernelAbstractions.mxu_shape
+KernelAbstractions.mxu_width
+KernelAbstractions.mxu_index
+KernelAbstractions.mxu_count
+KernelAbstractions.mxu_load_a
+KernelAbstractions.mxu_load_b
+KernelAbstractions.mxu_fill
+KernelAbstractions.mxu_muladd
+KernelAbstractions.mxu_store!
+```
+
+On top of these, for a kernel that doesn't handle itself that a workgroup isn't an MXU:
+
+```@docs
+KernelAbstractions.mxu_blocks
+KernelAbstractions.mxu_muladd!
+KernelAbstractions.mxu_copyto!
+KernelAbstractions.mxu_localmem
+```
+
 ## Host language
 
 !!! note
@@ -123,6 +151,9 @@ KernelAbstractions.NDIteration.offsets
 KernelAbstractions.NDIteration.linear_index
 KernelAbstractions.LinearLaunch
 KernelAbstractions.NDLaunch
+KernelAbstractions.MXULaunch
+KernelAbstractions.mxu_get
+KernelAbstractions.mxu_set!
 KernelAbstractions.select_launch
 KernelAbstractions.fold_threshold
 KernelAbstractions.launch_workgroupsize

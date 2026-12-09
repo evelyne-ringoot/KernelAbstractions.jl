@@ -33,6 +33,9 @@ Currently, the following backends are supported:
 [buildkite-img]: https://badge.buildkite.com/1509baa1122772e8ec377463a6c188753d35b8fcec300a658e.svg?branch=main
 [buildkite-url]: https://buildkite.com/julialang/kernelabstractions-dot-jl
 
+MXU development briefs, research, and review notes are collected in the
+[MXU development guide](MXU.md).
+
 License
 -------
 

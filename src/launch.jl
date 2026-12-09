@@ -40,10 +40,21 @@ in the padded iteration space. It still returns `Int`s.
 """
 struct NDLaunch{T <: Integer} end
 
-const Launch = Union{LinearLaunch, NDLaunch}
+"""
+    MXULaunch{T, Width}()
+
+Launch configuration for a kernel that takes an [`MXUConfig`](@ref) with MXUs of `Width`
+work-items. It is a [`LinearLaunch`](@ref) whose hardware workgroups are padded to a
+multiple of `Width`, so that every MXU has all its work-items. The work-items past
+`workitems(iterspace)` are padding, like those outside of the `ndrange`.
+"""
+struct MXULaunch{T <: Integer, Width} end
+
+const Launch = Union{LinearLaunch, NDLaunch, MXULaunch}
 
 index_type(::LinearLaunch{T}) where {T} = T
 index_type(::NDLaunch{T}) where {T} = T
+index_type(::MXULaunch{T}) where {T} = T
 
 # The type in which `@index` computes when the iteration space fits it: `Int32`, which is
 # cheaper than `Int` on GPUs, except on PoCL. Its work-item ids are `Int`s, and narrowing
@@ -205,7 +216,7 @@ launched with a [`LinearLaunch`](@ref) or [`NDLaunch`](@ref) have to use this.
 launch_workgroupsize(backend, ::NDLaunch, threads, ndrange) = KI.threads_to_workgroupsize(
     threads, extents(ndrange), nd_limits(KI.max_work_group_dims(backend), extents(ndrange))
 )
-launch_workgroupsize(backend, ::Union{LinearLaunch, Nothing}, threads, ndrange) =
+launch_workgroupsize(backend, ::Union{LinearLaunch, MXULaunch, Nothing}, threads, ndrange) =
     KI.threads_to_workgroupsize(threads, extents(ndrange))
 
 
@@ -366,3 +377,17 @@ end
     global_linear(ctx, launch, __iterspace(ctx), __ndrange(ctx))
 @inline validindex(ctx, launch::Launch) =
     validindex(ctx, launch, __iterspace(ctx), __ndrange(ctx))
+
+# An `MXULaunch` is indexed like a `LinearLaunch`, except that the local id isn't bounded by
+# the workgroup size: the padding work-items are past it. These are never valid, and have no
+# position in the iteration space, so it isn't computed for them (`&&`).
+for f in (:group_position, :local_linear, :group_linear)
+    @eval @inline $f(ctx, ::MXULaunch{T}) where {T} = $f(ctx, LinearLaunch{T}())
+end
+@inline local_position(ctx, ::MXULaunch{T}) where {T} =
+    ind2sub(narrow(T, size(workitems(__iterspace(ctx)))), KI.get_local_id(T).x - one(T))
+@inline function validindex(ctx, launch::MXULaunch)
+    T = index_type(launch)
+    return KI.get_local_id(T).x <= prod(narrow(T, size(workitems(__iterspace(ctx))))) &&
+        validindex(ctx, launch, __iterspace(ctx), __ndrange(ctx))
+end

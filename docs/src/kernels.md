@@ -253,6 +253,213 @@ by all work-items of a sub-group, but in a `@kernel` with the default bounds che
 statement other than the collectives above only runs on the work-items that are part of the
 `ndrange`. Host code can use KernelInterface's queries, e.g. to pick a kernel.
 
+## [Tensor cores (MXUs)](@id mxu)
+
+Some GPUs multiply small matrices in hardware, such as NVIDIA's tensor cores and AMD's WMMA
+instructions. The [MXU functions](@ref api_mxu) use that hardware where the device has it,
+and compute the same [in software](@ref mxu_software) where it doesn't, so that a kernel
+written with them runs on every backend. An MXU (matrix-multiply unit) is
+[`mxu_width(cfg)`](@ref KernelAbstractions.mxu_width) consecutive work-items of a workgroup
+that hold a block of a matrix together.
+[`mxu_muladd`](@ref KernelAbstractions.mxu_muladd) computes `c + a * b` for three blocks:
+
+```jldoctest
+using KernelAbstractions
+using KernelAbstractions: mxu_config, mxu_shape, mxu_blocks, mxu_fill, mxu_load_a, mxu_load_b,
+    mxu_muladd, mxu_store!
+
+# `C = A * B`: the MXUs of the launch share the blocks of `C`
+@kernel function matmul!(C, @Const(A), @Const(B), cfg)
+    @uniform for (i, j) in mxu_blocks(cfg, C)
+        c = mxu_fill(cfg, 0)
+        for k in 1:mxu_shape(cfg)[3]:size(A, 2)
+            c = mxu_muladd(cfg, mxu_load_a(cfg, A, i, k), mxu_load_b(cfg, B, k, j), c)
+        end
+        mxu_store!(cfg, C, i, j, c)
+    end
+end
+
+backend = CPU()
+A, B = rand(Float16, 100, 50), rand(Float16, 50, 70)
+C = zeros(Float32, 100, 70)
+cfg = mxu_config(backend, Float16, Float32)   # multiply `Float16`s into `Float32`s
+
+# any `ndrange` computes all blocks; `mxu_width(cfg)` work-items per block are fastest
+matmul!(backend)(C, A, B, cfg; ndrange = length(C))
+synchronize(backend)
+C ≈ Float32.(A) * Float32.(B)
+
+# output
+
+[ Info: The MXU functions compute in software for `Float16` → `Float32` on `POCLBackend`: its active device reports no matrix instruction for these element types.
+true
+```
+
+The shortest form of this kernel is one call per block:
+[`mxu_muladd!(cfg, C, A, B, i, j)`](@ref KernelAbstractions.mxu_muladd!) is the loop over
+`k` above, and adds its product to the block of `C`. The five functions that it is made of
+are the lower level, for kernels that do something else with the blocks, such as keeping
+them in [shared memory](@ref mxu_shared).
+
+```julia
+@kernel function muladd!(C, @Const(A), @Const(B), cfg)
+    @uniform for (i, j) in mxu_blocks(cfg, C)
+        mxu_muladd!(cfg, C, A, B, i, j)   # this block of `C` += its rows of `A` * its columns of `B`
+    end
+end
+```
+
+- Create the configuration on the host with
+  [`mxu_config(backend, TA, TC)`](@ref KernelAbstractions.mxu_config) and pass it to the
+  kernel as an argument: with the instructions of the device for these types, else in
+  software.
+- Don't hardcode the block shape: [`mxu_shape(cfg)`](@ref KernelAbstractions.mxu_shape) is
+  `(M, N, K)`, for an `M×K` block of `A`, a `K×N` block of `B` and an `M×N` block of `C`.
+- [`mxu_blocks(cfg, C)`](@ref KernelAbstractions.mxu_blocks) gives each MXU its blocks of
+  `C`, as the indices of their first elements. Any non-empty `ndrange` computes all blocks
+  (to give the MXUs of a workgroup equally many, the last one of some can lie beyond the
+  columns of `C`: nothing of it is stored);
+  `mxu_width(cfg)` work-items per block is fastest, as in
+  [`examples/tensor_matmul.jl`](https://github.com/JuliaGPU/KernelAbstractions.jl/blob/main/examples/tensor_matmul.jl).
+- Matrices needn't consist of whole blocks: elements beyond a matrix are zero when loaded,
+  and are not stored.
+- Call the MXU functions in [`@uniform`](@ref) statements, with the kernel argument as
+  configuration, in a kernel without `unsafe_indices = true`. `@kernel` raises an error
+  otherwise. They are only valid inside a kernel: outside of one, they throw.
+
+### [Calling the MXU functions](@id mxu_rules)
+
+All work-items of an MXU have to execute an MXU function together. `@kernel` checks what it
+sees: a call outside of a top-level `@uniform` statement, or with anything else than an
+argument of the kernel as its configuration, is an error. It cannot see into the functions
+that a kernel calls, nor whether all work-items of an MXU reach a call: the control flow
+around it and the position of its block have to be the same for all of them, as they are
+with `mxu_blocks`, or with anything else that only depends on
+[`mxu_index`](@ref KernelAbstractions.mxu_index), the number of the MXU among the
+[`mxu_count`](@ref KernelAbstractions.mxu_count) MXUs of the launch. Like every `@uniform`
+statement, the calls run before the other statements of the kernel, wherever they are
+written.
+
+A kernel that takes an MXU configuration as an argument is launched in whole MXUs. Whatever
+the `ndrange` and the workgroup size, each workgroup is launched as a 1-D one that is padded
+to a multiple of the MXU width `W`: a workgroup of `n` work-items holds `cld(n, W)` MXUs,
+which the device runs at the same time. A launch that pads the workgroups it was asked
+for warns about it, once per kernel and size: ask for a multiple of `mxu_width(cfg)`
+work-items, of any shape, to avoid the padding. The other statements of the kernel,
+`@index` and `@groupsize` still see the `ndrange` and the workgroups that were given, as
+the additional work-items are padding. Only `@uniform` statements run on the padding,
+which is why `@kernel` raises an error for MXU functions in a kernel with
+`unsafe_indices = true`, all statements of which would. For the same reason, launching a
+kernel that was defined with `unsafe_indices = true` with an MXU configuration is an error,
+whether or not `@kernel` saw an MXU function in it. Kernels without an MXU
+configuration are launched as before. A kernel that also uses [`@groupreduce`](@ref) or
+[`@groupscan`](@ref) needs a workgroup size that is a multiple of the MXU width.
+
+### Block shape
+
+By default the blocks have the shape that one instruction of the device multiplies, which is
+what the hardware requires: `(16, 8, 16)` on NVIDIA's tensor cores, for example. In software
+nothing requires a shape, and it is `(32, 32, 16)`. Blocks of several instructions can be
+faster, as these share the operands of the block:
+`mxu_config(backend, TA, TC; factor = (2, 4))` makes the blocks 2 instructions high and 4
+wide, for which a work-item of an NVIDIA GPU loads 32 elements per 8 instructions rather
+than 12 per instruction. Which factor is fastest depends on the device, so
+KernelAbstractions doesn't choose one: measure it. Instead of a `factor`, `mxu_config` takes
+any other `shape`, which the device multiplies with as many of its instructions as cover it.
+
+### [Shared memory](@id mxu_shared)
+
+The MXU functions take a [`@localmem`](@ref) array like any other matrix, so the blocks can
+also be in the shared memory of a workgroup, as in `examples/tensor_matmul_shared.jl`:
+
+````@eval
+using Markdown
+using KernelAbstractions
+path = joinpath(dirname(pathof(KernelAbstractions)), "..", "examples/tensor_matmul_shared.jl")
+Markdown.parse("""
+```julia
+$(read(path, String))
+```
+""")
+````
+
+An MXU decides itself which of its work-items holds which element of a block. So to give it
+values that work-items computed, they write them to shared memory, `@synchronize`, and the
+MXU loads the block; and back: the MXU stores its block there, and after a `@synchronize`
+every work-item reads what it needs.
+[`mxu_copyto!`](@ref KernelAbstractions.mxu_copyto!) does the copying between a matrix and
+shared memory, every work-item of the MXU a share. The rules:
+
+- A block must not be written to while it is in use: `@synchronize` after writing the
+  shared memory, load and multiply, and `@synchronize` once more before writing it again.
+- A block has to be complete when it is loaded, and only `@uniform` statements run on the
+  work-items that pad a workgroup: write the shared memory in `@uniform` statements.
+- All MXUs of a workgroup share its `@localmem` arrays. For each to have its own blocks,
+  the arrays above have a third dimension, with a matrix for every MXU of the workgroup,
+  and [`mxu_localmem`](@ref KernelAbstractions.mxu_localmem) gives an MXU its own.
+  `@localmem` needs their number, `cld(prod(@groupsize()), mxu_width(cfg))`, when the
+  kernel is compiled: such a kernel takes a static workgroup size,
+  `kernel(backend, workgroupsize)`, and doesn't compile without. A `@localmem` matrix,
+  without the third dimension, is for workgroups of one MXU, or for MXUs that all use the
+  same block.
+- All work-items of a workgroup have to reach the same `@synchronize`s, also those of
+  different MXUs: `mxu_blocks` gives the MXUs of a workgroup equally many blocks.
+
+It shows the mechanism rather than a faster way to multiply.
+
+### Hardware
+
+[`mxu_shapes`](@ref KernelAbstractions.mxu_shapes) returns the shapes of the instructions
+that the active device has for a pair of element types. Hardware and software can round
+differently.
+
+| Elements of `A` and `B` | Elements of `C` | NVIDIA (CUDA.jl), from compute capability | AMD (AMDGPU.jl) |
+|:------------------------|:----------------|:-------------------------------------------|:----------------|
+| `Float16`               | `Float32`       | 7.0: `(32, 8, 4)`; 7.5: `(16, 8, 8)`; 8.0: `(16, 8, 16)` | RDNA 3, Instinct MI200 and MI300: `(16, 16, 16)` |
+| `Float16`               | `Float16`       | 7.0: `(32, 8, 4)`; 7.5: `(16, 8, 8)`; 8.0: `(16, 8, 16)` |                 |
+| `BFloat16`              | `Float32`       | 8.0: `(16, 8, 16)`, `(16, 8, 8)`           | RDNA 3, Instinct MI200 and MI300: `(16, 16, 16)` |
+| `Float32`               | `Float32`       |                                            | Instinct MI200 and MI300: `(16, 16, 4)` |
+| `Float64`               | `Float64`       | 8.0: `(8, 8, 4)`                           |                 |
+| `Int8`, `UInt8`         | `Int32`         | 7.5: `(8, 8, 16)`; 8.0: `(16, 8, 32)`, `(16, 8, 16)` |                 |
+
+An NVIDIA device has the shapes up to its compute capability, and the one of the highest is
+its default. `(32, 8, 4)` are the four `8×8×4` products that a warp computes with the
+instruction of compute capability 7.0, each with its own rows of `A` and `C` and all with
+the same block of `B`. Some devices of compute capability 7.5 have no tensor cores, and
+nothing but their name tells: those whose name contains `RTX` or `T4` are taken to have
+them, and the others (GTX 16xx, T400 to T2000) compute in software.
+
+`BFloat16` is the type of [BFloat16s.jl](https://github.com/JuliaMath/BFloat16s.jl), which
+defines its arithmetic. The integer accumulators wrap around like Julia's. On NVIDIA GPUs,
+`Float32` matrices are multiplied in software: the instructions that they have for them
+(TF32) only use 19 of their 32 bits.
+
+### [In software](@id mxu_software)
+
+For other element types and on other devices the MXU functions compute in software, which
+`mxu_config` says once per backend and pair of element types, in an `@info` message of the
+group `:mxu_software`. That is
+Julia code of KernelAbstractions, compiled into the kernel like the rest of it. It uses no
+instruction or library of the device, no shared memory, and nothing that passes between
+work-items, such as a sub-group function or a [`@synchronize`](@ref), which is why it runs
+on every backend:
+
+- `mxu_load_a` and `mxu_load_b` copy nothing. Their block is a reference to the matrix, and
+  the position of the block in it.
+- The work-items of an MXU hold the `M×N` block of `C` in their registers, as a grid of
+  equal rectangles: one each, of as few elements as it takes to cover the block (`8×4` for
+  a block of `32×32` on 32 work-items).
+- `mxu_muladd` adds the `K` terms of the product one after the other. For each, a work-item
+  reads the `m` elements of `A` and the `n` elements of `B` that its `m×n` rectangle takes,
+  converts them to `TA`, and multiplies and accumulates them as `TC`: `m + n` loads for
+  `m * n` multiply-adds. It reads them from where the matrices are, which is global memory
+  for the arguments of a kernel.
+- `mxu_store!` has each work-item store its own elements.
+
+It is a simple implementation rather than a tuned one. In particular, it doesn't stage the
+blocks in shared memory: a function can neither allocate a [`@localmem`](@ref) nor place
+the `@synchronize` that its use takes, but a kernel can, as described above.
+
 ## Launching kernels
 
 Construct a kernel by calling the kernel function on a backend and optional static sizes, then

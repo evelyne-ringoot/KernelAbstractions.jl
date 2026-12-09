@@ -683,6 +683,9 @@ end
 
 include("macros.jl")
 include("groupreduction.jl")
+include("mxu.jl")
+include("mxu_thread.jl")
+include("mxu_blocks.jl")
 include("spawn.jl")
 include("foreach_index.jl")
 

@@ -106,6 +106,14 @@ function launch_tuple(obj::Kernel, args::Tuple; ndrange = nothing, workgroupsize
     # nothing to launch (or compile) for an empty ndrange
     skip && return nothing
 
+    # a kernel with MXU functions is launched in whole MXUs, whose padding needs the bounds
+    # check (hidden from inference, like the other rare launches below)
+    cfg = argument_mxu(args)
+    cfg === nothing || return Base.inferencebarrier(launch_kernel)(
+        obj, mxu_launch(sizes_only(obj), obj.f, cfg, workgroupsize, iterspace), kernel_subgroups(obj),
+        ndrange, workgroupsize, iterspace, args, true
+    )
+
     # launch on an N-d grid, computing indices in a narrow type, if possible. this doesn't
     # depend on the tuned workgroup size, so the context (and thus the kernel) doesn't either.
     # (not done by `launch_setup`: the launch mode isn't inferred concretely, so returning
@@ -171,10 +179,10 @@ function launch_kernel(
     kernel = if skip_bounds_check(b)
         # hide the check type from inference, so that the lookup compiles once for both
         compiled_tt = Base.compilerbarrier(:type, unchecked ? without_bounds_check(tt) : tt)::Type
-        kernel_function_as(b, obj.f, compiled_tt, tt; compiler_options(obj)...)
+        kernel_function_as(b, obj.f, compiled_tt, tt; compiler_options(obj, launch)...)
     else
         # infer the kernel's type, avoiding dynamic dispatch in the rest of the launch
-        KI.kernel_function(b, obj.f, tt; compiler_options(obj)...)
+        KI.kernel_function(b, obj.f, tt; compiler_options(obj, launch)...)
     end
 
     # tune the workgroup size, keeping the context type (and thus the kernel) the same
@@ -186,6 +194,7 @@ function launch_kernel(
         KI.launch_configuration(kernel; nitems = saturated_prod(extents(range))).workgroupsize
     end
     ctx, groups, items = launch_geometry(sizes_only(obj), launch, subgroups, ndrange, iterspace, ctx, threads)
+    items = hardware_items(obj, launch, items)
 
     # partial workgroups need bounds checks. if kernel-specific tuning adds them unexpectedly,
     # relaunch checked; otherwise, split-capable backends can run full workgroups unchecked.
@@ -198,7 +207,7 @@ function launch_kernel(
         extent = split_extent(size(cartesian(range)), items)
         if extent !== nothing && split_launch(b, launch, kernel)
             full_tt = Base.compilerbarrier(:type, without_bounds_check(tt))::Type
-            full = kernel_function_as(b, obj.f, full_tt, tt; compiler_options(obj)...)
+            full = kernel_function_as(b, obj.f, full_tt, tt; compiler_options(obj, launch)...)
             if prod(items) <= KI.max_work_group_size(full)
                 launch_split(full, kernel, extent, groups, items, prepend(ctx, kernel_args))
                 return nothing
@@ -372,4 +381,56 @@ end
 @inline @generated function prepend(ctx, args::Tuple)
     argexprs = (:(args[$i]) for i in 1:fieldcount(args))
     return KI.inline_body(:((ctx, $(argexprs...))))
+end
+
+## kernels with MXU functions
+
+# The `MXUConfig` among the arguments of a kernel, or `nothing`: a constant, so that the
+# launch of kernels without one stays as it is.
+@generated function argument_mxu(args::Tuple)
+    i = findfirst(T -> T <: MXUConfig, args.parameters)
+    return i === nothing ? nothing : :(args[$i])
+end
+
+# MXUs have to be sub-groups, so these kernels are launched on a 1-D grid whatever the shape
+# of their workgroups: with an `MXULaunch`, which indexes in the type of a `LinearLaunch` of
+# the iteration space (see `select_launch`, here without an N-d grid). `obj` is without the
+# function `f` of the kernel, so that this is compiled once for all kernels.
+function mxu_launch(obj::Kernel, @nospecialize(f), cfg::MXUConfig, _workgroupsize, iterspace)
+    b = backend(obj)
+    mxu_available(b, cfg) || throw(
+        ArgumentError("$cfg uses an instruction that the active device of $b doesn't have: create it with `mxu_config` for this backend and device")
+    )
+    unsafe_indices(f) && throw(
+        ArgumentError("A kernel that takes an `MXUConfig` is launched in whole MXUs, on the padding of which a kernel with `unsafe_indices = true` would run all its statements: define the kernel without `unsafe_indices = true`")
+    )
+    groups, items = size(blocks(iterspace)), size(workitems(iterspace))
+    tuned = workgroupsize(obj) <: DynamicSize && _workgroupsize === nothing
+    # (once per kernel and workgroup size)
+    Width, given = mxu_width(cfg), prod(items)
+    tuned || iszero(given % Width) || @warn(
+        "A kernel with an `MXUConfig` is launched in whole MXUs of $Width work-items: the requested " *
+            "workgroup size $items is padded from $given to $(cld(given, Width) * Width) work-items. " *
+            "To avoid that, request a multiple of `mxu_width(cfg)`.",
+        maxlog = 1, _id = (f, items), _group = :mxu_padding
+    )
+    linear = select_launch(
+        map(mul_extent, groups, items), tuned ? nothing : items,
+        KI.max_work_group_size(b), (), (), narrow_index_type(b)
+    )
+    return MXULaunch{index_type(linear), Width}()
+end
+
+# The hardware workgroups of an `MXULaunch` are padded to whole MXUs, which the options
+# that describe a static workgroup size don't account for.
+compiler_options(obj::Kernel, launch) = compiler_options(obj)
+compiler_options(::Kernel, ::MXULaunch) = (;)
+hardware_items(::Kernel, launch, items) = items
+function hardware_items(obj::Kernel, ::MXULaunch{T, Width}, items) where {T, Width}
+    padded = (cld(items[1], Width) * Width, 1, 1)
+    # the collectives index their local memory by the local index, which padding is past
+    padded == items || !uses_collectives(obj.f) || throw(
+        ArgumentError("A kernel with MXU functions and group reductions or scans needs a workgroup size that is a multiple of $Width, got $(items[1])")
+    )
+    return padded
 end
