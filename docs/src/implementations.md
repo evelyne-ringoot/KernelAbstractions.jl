@@ -107,6 +107,21 @@ narrow index type such as `Int32` when the iteration space fits, which is why th
 too, as KernelInterface specifies. For the same reason, backends **must not** override
 `__validindex` or the `__index_*` functions.
 
+A kernel that takes an [`MXUConfig`](@ref KernelAbstractions.MXUConfig) is launched on a
+1-D grid whose workgroups are padded to whole [MXUs](@ref mxu_rules)
+([`MXULaunch`](@ref KernelAbstractions.MXULaunch)), without the
+[`compiler_options`](@ref KernelAbstractions.compiler_options), which describe the workgroup
+size before padding. Backends that launch through KernelAbstractions don't have to do
+anything for that: the blocks are multiplied
+[in software](@ref mxu_software). To multiply them in hardware, a backend implements
+[`mxu_shapes`](@ref KernelAbstractions.mxu_shapes) and the five MXU functions for the
+`MXUConfig`s of its instructions, as methods next to the software ones, which access the
+matrices with [`mxu_get`](@ref KernelAbstractions.mxu_get) and
+[`mxu_set!`](@ref KernelAbstractions.mxu_set!). KernelAbstractions
+multiplies blocks of any other shape in parts with them. Its extensions for CUDA.jl and
+AMDGPU.jl (`ext/CUDACoreExt.jl` and `ext/AMDGPUExt.jl`) do so for NVIDIA's tensor cores and
+for AMD's RDNA 3 GPUs and Instinct MI200 and MI300 accelerators.
+
 A backend can still implement `(obj::KernelAbstractions.Kernel{MyBackend})(args...; ndrange, workgroupsize)`
 to launch kernels itself, e.g. while it is being ported to KernelInterface. That relies on
 KernelAbstractions internals: it has to choose the launch with

@@ -44,6 +44,13 @@ function __kernel(expr, __source__::LineNumberNode, __module__::Module, force_in
         constargs[i] = false
     end
 
+    check_mxu(
+        call -> !unsafe_indices && Base.get(call.args, 2, nothing) in map(first ∘ splitarg, args),
+        def[:body],
+        "must be called in a kernel without `unsafe_indices = true`, with an argument of " *
+            "the kernel as its `MXUConfig`, by which the kernel is launched in whole MXUs"
+    )
+
     def_gpu = deepcopy(def)
     def_gpu[:name] = gpu_name = Symbol(:gpu_, name)
     # a kernel returns `nothing` anyway, but a `ConstArgs` query returns its mask
@@ -88,6 +95,8 @@ function __kernel(expr, __source__::LineNumberNode, __module__::Module, force_in
         # see `uses_collectives`
         push!(queries, :($gpu_name(::$CollectivesQuery) = true))
     end
+    # see `unsafe_indices`
+    unsafe_indices && push!(queries, :($gpu_name(::$UnsafeIndicesQuery) = true))
 
     # create constructor functions
     _name = Symbol(:_, name)
@@ -273,8 +282,10 @@ end
 
 # Whether `expr` calls the kernel-language macro `name`. Also recognizes qualified uses,
 # e.g. `KA.@synchronize()`, which would otherwise not be split or hoisted.
-function is_macrocall(expr, name::Symbol)
-    isexpr(expr, :macrocall) || return false
+is_macrocall(expr, name::Symbol) = isexpr(expr, :macrocall) && callee_name(expr) === name
+
+# the name of what the call or macro call `expr` calls, without the module that qualifies it
+function callee_name(expr::Expr)
     callee = expr.args[1]
     if isexpr(callee, :.)
         callee = callee.args[end]
@@ -282,7 +293,7 @@ function is_macrocall(expr, name::Symbol)
     elseif callee isa GlobalRef
         callee = callee.name
     end
-    return callee === name
+    return callee
 end
 
 is_sync(expr) = is_macrocall(expr, Symbol("@synchronize"))
@@ -427,6 +438,11 @@ function split(stmts)
             end
         end
 
+        check_mxu(
+            Returns(false), stmt,
+            "must be called in a `@uniform` statement that isn't nested in another statement, " *
+                "which all work-items of an MXU execute"
+        )
         line = take_line!(current, line)
         push!(current, stmt)
     end

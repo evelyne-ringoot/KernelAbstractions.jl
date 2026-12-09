@@ -1886,6 +1886,74 @@ struct NewBackend <: KernelAbstractions.Backend end
     @test KernelAbstractions.functional(backend) === missing
 end
 
+# a back-end whose device has instructions that multiply blocks of two shapes, on its
+# sub-groups of 8 work-items
+struct MXUBackend <: KernelAbstractions.Backend end
+KernelAbstractions.KernelInterface.supports_subgroups(::MXUBackend) = true
+KernelAbstractions.KernelInterface.sub_group_size(::MXUBackend) = 8
+KernelAbstractions.mxu_shapes(::MXUBackend, ::Type{Float16}, ::Type{Float32}) = ((4, 4, 4), (8, 2, 4))
+@testset "mxu_config" begin
+    KA = KernelAbstractions
+    # in software without instructions: blocks of 32×32×16 by default, on MXUs of 32
+    # work-items
+    cfg = KA.mxu_config(NewBackend(), Float32, Float64)
+    @test cfg === KA.MXUConfig{32, 32, 16, Float32, Float64, 32, Nothing}()
+    @test KA.mxu_shape(cfg) == (32, 32, 16)
+    @test KA.mxu_width(cfg) == 32
+    @test KA.mxu_shapes(NewBackend(), Float16, Float32) == ()
+    @test KA.mxu_config(NewBackend(), Float32, Float64; shape = (5, 3, 2)) ===
+        KA.MXUConfig{5, 3, 2, Float32, Float64, 32, Nothing}()
+
+    # With instructions: on the sub-groups of the device, in parts of the shape of one of
+    # them. By default the blocks have the shape of the first one.
+    b = MXUBackend()
+    part(shape...) = KA.MXUConfig{shape..., Float16, Float32, 8, MXUBackend}
+    @test KA.mxu_config(b, Float16, Float32) === KA.MXUConfig{4, 4, 4, Float16, Float32, 8, part(4, 4, 4)}()
+    @test KA.mxu_config(b, Float16, Float32; shape = (8, 2, 4)) ===
+        KA.MXUConfig{8, 2, 4, Float16, Float32, 8, part(8, 2, 4)}()
+    # Blocks of any other shape are multiplied in parts of the first one whose shape divides
+    # theirs, or else of the first one.
+    @test KA.mxu_config(b, Float16, Float32; shape = (16, 6, 4)) ===
+        KA.MXUConfig{16, 6, 4, Float16, Float32, 8, part(8, 2, 4)}()
+    @test KA.mxu_config(b, Float16, Float32; shape = (5, 3, 2)) ===
+        KA.MXUConfig{5, 3, 2, Float16, Float32, 8, part(4, 4, 4)}()
+    @test KA.mxu_config(b, Float16, Float32; shape = (16, 16, 16)) ===
+        KA.MXUConfig{16, 16, 16, Float16, Float32, 8, part(4, 4, 4)}()
+    # and in software for the types that the device has no instructions for
+    @test KA.mxu_config(b, Float32, Float32) === KA.MXUConfig{32, 32, 16, Float32, Float32, 8, Nothing}()
+    # A `factor` is as many times the default shape, in the dimensions it has: that many
+    # instructions, or in software that many times 32×32×16, which is (8, 8, 4) instructions.
+    @testset "factor $factor" for (factor, shape) in ((2,) => (8, 4, 4), (2, 4) => (8, 16, 4), (1, 2, 3) => (4, 8, 12))
+        @test KA.mxu_config(b, Float16, Float32; factor) === KA.mxu_config(b, Float16, Float32; shape)
+        @test KA.mxu_config(b, Float32, Float32; factor) === KA.mxu_config(b, Float32, Float32; shape = (8, 8, 4) .* shape)
+    end
+    # a launch needs a configuration in software, or as `mxu_config` makes it for the active
+    # device: not an instruction itself, one the device lacks, or another than it would choose
+    for cfg in (cfg, KA.mxu_config(b, Float16, Float32; shape = (5, 3, 2)), KA.mxu_config(b, Float32, Float32))
+        @test KA.mxu_available(b, cfg)
+    end
+    @test !KA.mxu_available(b, part(4, 4, 4)())
+    for instruction in (part(16, 8, 16), part(8, 2, 4), KA.MXUConfig{4, 4, 4, Float16, Float32, 8, NewBackend})
+        @test !KA.mxu_available(b, instruction())
+        @test !KA.mxu_available(b, KA.MXUConfig{5, 3, 2, Float16, Float32, 8, instruction}())
+    end
+    @test_throws TypeError KA.mxu_config(b, Float16, Float32; shape = (4, 4))
+    # a `Bool` block couldn't accumulate: the sum of two is an `Int`
+    @test_throws ArgumentError KA.mxu_config(b, Float32, Bool)
+    @testset "invalid $invalid" for invalid in (
+            (; shape = (4, 0, 4)), (; factor = (2, 0)), (; factor = (1, 1, 1, 1)), (; factor = (2, 4), shape = (8, 16, 4)),
+        )
+        @test_throws ArgumentError KA.mxu_config(b, Float16, Float32; invalid...)
+    end
+
+    # The MXU functions multiply in software, or in parts with those of an instruction,
+    # which a back-end has to implement.
+    arguments = (Matrix{Float16}, Int, Int)
+    @test hasmethod(KA.mxu_load_a, Tuple{typeof(cfg), Matrix{Float32}, Int, Int})
+    @test hasmethod(KA.mxu_load_a, Tuple{typeof(KA.mxu_config(b, Float16, Float32)), arguments...})
+    @test !hasmethod(KA.mxu_load_a, Tuple{part(4, 4, 4), arguments...})
+end
+
 # a GPU back-end, whose kernel type depends on the function and argument types
 struct StaticBackend <: KernelAbstractions.GPU end
 struct StaticKernel{F, TT} end
