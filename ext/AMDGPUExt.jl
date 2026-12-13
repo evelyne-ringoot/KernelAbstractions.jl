@@ -1,8 +1,71 @@
 module AMDGPUExt
 
 import KernelAbstractions
+import KernelAbstractions: MXUConfig, MXURegisterLayout, mxu_shapes, mxu_operand, mxu_muladd,
+    mxu_accumulator_position, mxu_accumulator_type
 import AMDGPU
+import AMDGPU.Device.WMMA_RDNA3 as WMMA
 
 KernelAbstractions.fold_threshold(::AMDGPU.ROCBackend) = 16
+KernelAbstractions.mxu_software_type(::AMDGPU.ROCBackend, ::Type{AMDGPU.BFloat16}) = true
+
+# RDNA 3 WMMA and CDNA 2/3 MFMA both produce a 16×16 tile. Wave width
+# distinguishes the two register layouts after the host selects the instruction.
+const AMDMXU{K, TA, TC, W} = MXUConfig{16, 16, K, TA, TC, W, AMDGPU.ROCBackend}
+const WMMAConfig{K, TA, TC} = AMDMXU{K, TA, TC, 32}
+const MFMAConfig{K, TA, TC} = AMDMXU{K, TA, TC, 64}
+const Vec{n, T} = NTuple{n, VecElement{T}}
+@inline lane() = unsafe_trunc(Int32, AMDGPU.Device.activelane())
+
+# Match both the architecture and the wavefront size of the compiled kernel.
+function instruction_family()
+    dev = AMDGPU.device()
+    arch, width = AMDGPU.HIP.gcn_arch(dev), AMDGPU.HIP.wavefrontsize(dev)
+    startswith(arch, "gfx11") && width == 32 && return WMMAConfig
+    return any(startswith(arch), ("gfx90a", "gfx94")) && width == 64 ? MFMAConfig : nothing
+end
+mxu_shapes(::AMDGPU.ROCBackend, TA::Type, TC::Type) = instruction_shapes(instruction_family(), TA, TC)
+instruction_shapes(family, TA, TC) = ()
+
+# AMDGPU.jl wraps WMMA registers in fragment types at the instruction boundary.
+@inline function wmma(a::Vec{16, T}, b, c) where {T}
+    return WMMA.mma(WMMA.FragmentA{T}(a), WMMA.FragmentB{T}(b), WMMA.FragmentC_F32(c)).data
+end
+
+# LLVM needs the intrinsic name and its register signature as literals.
+@generated function amdgcn(::Val{Name}, a::R, b::R, c::C) where {Name, R, C}
+    return :(ccall($(String(Name)), llvmcall, $C, ($R, $R, $C, Int32, Int32, Int32), a, b, c, 0, 0, 0))
+end
+function amdgcn(name)
+    intrinsic = Val(Symbol("llvm.amdgcn.mfma.", name))
+    return (a, b, c) -> amdgcn(intrinsic, a, b, c)
+end
+
+# Each row registers one supported shape, the lane's A/B layout and its multiply.
+# Each set of 16 lanes advances by one register operand along K. WMMA already
+# holds all K values, so the second set reads the same slice as the first.
+for (family, TA, TC, multiply, K, R) in (
+        (WMMAConfig, Float16, Float32, wmma, 16, Vec{16, Float16}),
+        (WMMAConfig, AMDGPU.BFloat16, Float32, wmma, 16, Vec{16, Int16}),
+        (MFMAConfig, Float16, Float32, amdgcn("f32.16x16x16f16"), 16, Vec{4, Float16}),
+        (MFMAConfig, AMDGPU.BFloat16, Float32, amdgcn("f32.16x16x16bf16.1k"), 16, Vec{4, Int16}),
+        (MFMAConfig, Float32, Float32, amdgcn("f32.16x16x4f32"), 4, Float32),
+    )
+    cfg, count = family{K, TA, TC}, sizeof(R) ÷ sizeof(TA)
+    @eval begin
+        instruction_shapes(::Type{$family}, ::Type{$TA}, ::Type{$TC}) = ((16, 16, $K),)
+        @inline function mxu_operand(::$cfg)
+            l = lane()
+            k = (l ÷ 16 * $count) % $K
+            return MXURegisterLayout($TA, $R, e -> (l % 16, k + e))
+        end
+        @inline mxu_muladd(::$cfg, a, b, c) = $multiply(a, b, c)
+    end
+end
+
+# WMMA interleaves the output rows of two lanes; MFMA assigns four consecutive rows.
+@inline mxu_accumulator_position(::WMMAConfig, e) = (2e + lane() ÷ 16, lane() % 16)
+@inline mxu_accumulator_position(::MFMAConfig, e) = (4 * (lane() ÷ 16) + e, lane() % 16)
+@inline mxu_accumulator_type(::AMDMXU{K, TA, TC, W}) where {K, TA, TC, W} = Vec{256 ÷ W, TC}
 
 end

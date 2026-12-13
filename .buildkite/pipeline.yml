@@ -200,7 +200,7 @@ steps:
       julia -e 'println("+++ :julia: Running tests")
                 using Pkg
                 check = joinpath(pwd(), ".buildkite", "check_sources.jl")
-                Pkg.test("Metal"; test_fn=() -> include(check), coverage="@" * pwd(), test_args=["kernelabstractions", "kernelinterface"])'
+                Pkg.test("Metal"; test_fn=() -> include(check), coverage="@" * pwd(), test_args=["core/kernelabstractions", "core/kernelinterface"])'
     agents:
       queue: "metal"
     if: |

@@ -22,6 +22,27 @@
 @groupscan
 ```
 
+### [Tensor cores (MXUs)](@id api_mxu)
+
+Use a workspace to update matrix tiles chosen by the kernel. See [Tensor cores](@ref mxu).
+
+```@docs
+@mxumem
+KernelAbstractions.mxu_load_c
+KernelAbstractions.mxu_muladd
+KernelAbstractions.mxu_store!
+KernelAbstractions.mxu_muladd!
+```
+
+Import these workgroup-local queries from `KernelAbstractions` when needed.
+
+```@docs
+KernelAbstractions.mxu_shape
+KernelAbstractions.mxu_width
+KernelAbstractions.mxu_index
+KernelAbstractions.mxu_count
+```
+
 ## Host language
 
 !!! note
@@ -123,6 +144,11 @@ KernelAbstractions.NDIteration.offsets
 KernelAbstractions.NDIteration.linear_index
 KernelAbstractions.LinearLaunch
 KernelAbstractions.NDLaunch
+KernelAbstractions.MXULaunch
+KernelAbstractions.SoftMXU
+KernelAbstractions.mxu_supports_software
+KernelAbstractions.mxu_get
+KernelAbstractions.mxu_set!
 KernelAbstractions.select_launch
 KernelAbstractions.fold_threshold
 KernelAbstractions.launch_workgroupsize
