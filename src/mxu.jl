@@ -1,0 +1,144 @@
+###
+# Common MXU configuration and fragment operations
+#
+# `MXUConfig` describes a workgroup tile, one cooperating unit's tile or a native
+# instruction. Register and software implementations share the bounded matrix reads,
+# writes and fragment operations defined here.
+###
+
+# Instruction is another plan, a backend instruction marker, or Nothing for scalar arithmetic.
+struct MXUConfig{M, N, K, TA, TC, Width, Instruction} end
+
+mxu_shape(::MXUConfig{M, N, K}) where {M, N, K} = (M, N, K)
+mxu_width(::MXUConfig{M, N, K, TA, TC, Width}) where {M, N, K, TA, TC, Width} = Width
+mxu_instruction(::MXUConfig{M, N, K, TA, TC, Width, I}) where {M, N, K, TA, TC, Width, I} = I
+
+# Register instruction shapes for this device and precision, preferred shape first.
+mxu_shapes(::Backend, ::Type, ::Type) = ()
+
+function mxu_register_instruction(backend, ::Type{<:MXUConfig{M, N, K, TA, TC, W}}) where {M, N, K, TA, TC, W}
+    shapes = mxu_shapes(backend, TA, TC)
+    isempty(shapes) && return nothing
+    index = findfirst(native_shape -> all(iszero, (M, N, K) .% native_shape), shapes)
+    return MXUConfig{shapes[something(index, 1)]..., TA, TC, W, typeof(backend)}
+end
+
+# A backend can specialize on the declared tile and workgroup size. The default
+# selects a register instruction or returns nothing for software.
+mxu_instruction(backend::Backend, tile, items, declarations) = mxu_register_instruction(backend, tile)
+
+function mxu_piece_shape(shape, instruction, factor)
+    return map(shape, instruction, (factor..., 1, 1, 1)[1:3]) do limit, native, repeat
+        repeat > limit ÷ native ? limit : repeat * native
+    end
+end
+
+# Instruction coordinates count from the first element of the caller's tile.
+@inline mxu_indices(X, i, j) = (firstindex(X, 1) - 1 + i, firstindex(X, 2) - 1 + j)
+
+"""
+    mxu_get(T, X::AbstractMatrix, i, j)
+
+Read row `i` and column `j` of the tile as a `T`, or `zero(T)` outside the tile.
+Positions start at one even when the axes of `X` have another origin.
+"""
+@inline function mxu_get(::Type{T}, X::AbstractMatrix, i, j) where {T}
+    row, col = mxu_indices(X, i, j)
+    return checkbounds(Bool, X, row, col) ? convert(T, @inbounds X[row, col]) : zero(T)
+end
+
+"""
+    mxu_set!(X::AbstractMatrix, i, j, x)
+
+Store `x` at tile position `(i,j)` when it lies inside the tile. Positions start
+at one, as in [`mxu_get`](@ref).
+"""
+@inline function mxu_set!(X::AbstractMatrix, i, j, x)
+    row, col = mxu_indices(X, i, j)
+    if checkbounds(Bool, X, row, col)
+        @inbounds X[row, col] = x
+    end
+    return
+end
+
+# Inline coordinate maps to avoid a device call per fragment element. A complete
+# one-based tile of the requested type can use the bounds-free path.
+@inline function mxu_load_values(position::F, ::Type{T}, X, count::Val, ::Val{Full} = Val(false)) where {F, T, Full}
+    return ntuple(count) do i
+        @inline
+        r, c = @inline position(i - 1)
+        Full ? (@inbounds X[r, c]) : mxu_get(T, X, r, c)
+    end
+end
+@inline function mxu_store_c_values!(position::F, C, values::NTuple{N}, ::Val{Full} = Val(false)) where {F, N, Full}
+    # Unrolling gives each tuple element a constant index so it can stay in a register.
+    Extras.@unroll for i in 1:N
+        r, c = @inline position(i - 1)
+        if Full
+            @inbounds C[r, c] = values[i]
+        else
+            mxu_set!(C, r, c, @inbounds(values[i]))
+        end
+    end
+    return nothing
+end
+
+# A register layout maps each element to the caller's tile. A shared matrix describes
+# its layout through indexing. Both take a one-based tile origin. The following
+# mxu_muladd can wait for both operands when a backend uses asynchronous loads.
+@inline mxu_load_a(op, A, i, k) = mxu_load_operand(mxu_operand(op, Val(:a)), A, i, k)
+@inline mxu_load_b(op, B, k, j) = mxu_load_operand(mxu_operand(op, Val(:b)), B, k, j)
+struct MXURegisterLayout{T, R, Position}
+    type::Type{T}
+    registers::Type{R}
+    position::Position
+end
+
+# Many instructions give a lane the same K slice of an A row and a B column.
+# One layout describes both. A backend with asymmetric operands specializes by side.
+@inline mxu_operand(cfg::MXUConfig, ::Val{:a}) = mxu_operand(cfg)
+@inline function mxu_operand(cfg::MXUConfig, ::Val{:b})
+    layout = mxu_operand(cfg)
+    return MXURegisterLayout(layout.type, layout.registers, e -> reverse(@inline layout.position(e)))
+end
+
+# Gather one native word at a time when it holds whole matrix scalars.
+# A scalar that spans words uses the complete register representation.
+mxu_words(::Type, R::Type) = (R, 1)
+mxu_words(::Type{T}, R::Type{Tuple{W, Vararg{W, N}}}) where {T, W, N} =
+    iszero(sizeof(W) % sizeof(T)) ? (W, N + 1) : (R, 1)
+
+# Construct LLVM vector words directly so their elements stay in registers.
+@inline mxu_word(::Type{R}, x) where {R} = reinterpret(R, x)
+@inline mxu_word(::Type{R}, x::Tuple{R}) where {R} = only(x)
+@inline mxu_word(::Type{Tuple{VecElement{T}, Vararg{VecElement{T}, N}}}, x::Tuple{T, Vararg{T, N}}) where {T, N} =
+    map(VecElement, x)
+
+@inline function mxu_load_operand(layout::MXURegisterLayout{T, R}, X, i, j) where {T, R}
+    W, count = mxu_words(T, R)
+    per = sizeof(W) ÷ sizeof(T)
+    words = ntuple(Val(count)) do word
+        @inline
+        position(e) = (i, j) .+ (@inline layout.position((word - 1) * per + e))
+        mxu_word(W, mxu_load_values(position, T, X, Val(per)))
+    end
+    return reinterpret(R, words)
+end
+
+# Work-items fill a shared destination in column-major logical order. A backend
+# can specialize the transfer for sources that support a native block copy.
+@inline mxu_load_operand(dest::AbstractMatrix, X, i, j) =
+    mxu_copy_operand!(dest, X, i, j, KI.get_local_size(Int32).x)
+@inline function mxu_copy_operand!(dest::AbstractMatrix{T}, X, i, j, threads) where {T}
+    rows, cols = size(dest)
+    for q in (KI.get_local_id(Int32).x - 1):threads:(rows * cols - 1)
+        col, row = divrem(q, rows)
+        @inbounds dest[row + 1, col + 1] = mxu_get(T, X, i + row, j + col)
+    end
+    return dest
+end
+
+# Accumulator transfers and arithmetic follow each instruction's representation.
+function mxu_load_c end
+function mxu_muladd end
+function mxu_store! end

@@ -1,7 +1,7 @@
 module KernelAbstractions
 
 export @kernel
-export @Const, @localmem, @private, @uniform, @synchronize
+export @Const, @localmem, @private, @mxumem, @uniform, @synchronize
 export @index, @groupsize, @ndrange
 export @print
 export Backend, CPU
@@ -38,6 +38,7 @@ and then invoked on the arguments.
 - [`@groupsize`](@ref)
 - [`@ndrange`](@ref)
 - [`@localmem`](@ref)
+- [`@mxumem`](@ref)
 - [`@private`](@ref)
 - [`@uniform`](@ref)
 - [`@synchronize`](@ref)
@@ -287,9 +288,11 @@ must therefore be computed with `@uniform`:
 end
 ```
 
-`@uniform` statements are hoisted to the start of the code between two `@synchronize`
-statements. `expr` must be safe to evaluate on padding work-items, so it should not
-depend on the work-item's index.
+In kernels that declare [`@mxumem`](@ref), top-level `@uniform` statements execute in
+source order, so the next statement can use a completed tile update. In other kernels,
+KA moves these statements to the start of the code between two `@synchronize` statements.
+An expression evaluated on padding work-items must be safe for their indices. In an MXU
+kernel, a padding work-item's linear local index can exceed `prod(@groupsize())`.
 """
 macro uniform(value)
     return esc(value)
@@ -683,6 +686,11 @@ end
 
 include("macros.jl")
 include("groupreduction.jl")
+include("extras/extras.jl")
+include("mxu.jl")
+include("mxu_lane.jl")
+include("mxu_fallback.jl")
+include("mxu_workgroup.jl")
 include("spawn.jl")
 include("foreach_index.jl")
 
@@ -716,13 +724,6 @@ include("backend_launch.jl")
 # Enzyme support
 supports_enzyme(::Backend) = false
 function __fake_compiler_job end
-
-###
-# Extras
-# - LoopInfo
-###
-
-include("extras/extras.jl")
 
 include("reflection.jl")
 

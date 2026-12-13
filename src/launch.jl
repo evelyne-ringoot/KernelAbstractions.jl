@@ -40,10 +40,25 @@ in the padded iteration space. It still returns `Int`s.
 """
 struct NDLaunch{T <: Integer} end
 
-const Launch = Union{LinearLaunch, NDLaunch}
+"""
+    MXULaunch{T, Width}(configs, workitems)
+
+A linear launch carrying the plans of the kernel's [`@mxumem`](@ref) declarations.
+The hardware workgroup is rounded up to a multiple of `Width`. Standard indices and
+the workgroup size retain their logical values.
+"""
+struct MXULaunch{T <: Integer, Width, Configs, Items}
+    configs::Configs
+    workitems::Val{Items}
+end
+MXULaunch{T, Width}(configs, workitems::Val{Items}) where {T, Width, Items} =
+    MXULaunch{T, Width, typeof(configs), Items}(configs, workitems)
+
+const Launch = Union{LinearLaunch, NDLaunch, MXULaunch}
 
 index_type(::LinearLaunch{T}) where {T} = T
 index_type(::NDLaunch{T}) where {T} = T
+index_type(::MXULaunch{T}) where {T} = T
 
 # The type in which `@index` computes when the iteration space fits it: `Int32`, which is
 # cheaper than `Int` on GPUs, except on PoCL. Its work-item ids are `Int`s, and narrowing
@@ -89,6 +104,27 @@ function select_launch(kernel::Kernel, workgroupsize, iterspace)
         KI.max_work_group_size(b), KI.max_work_group_dims(b), KI.max_num_groups(b),
         narrow_index_type(b); fold_items
     )
+end
+
+# A linear launch gives register fragments consecutive work-items for any logical
+# group shape. Each physical workgroup has room for whole cooperating units.
+function mxu_launch(obj::Kernel, @nospecialize(f), iterspace, configs, has_collectives)
+    b = backend(obj)
+    groups, items = size(blocks(iterspace)), size(workitems(iterspace))
+    width = reduce(lcm, map(mxu_width, configs))
+    given = prod(items)
+    if !iszero(given % width)
+        # Group reductions and scans index their local memory by logical work-item.
+        has_collectives && throw(
+            ArgumentError("A kernel with MXU functions and group reductions or scans needs a workgroup size that is a multiple of $width, got $given")
+        )
+        @warn "This kernel uses MXUs of $width work-items: the requested workgroup size $items is padded from $given to $(cld(given, width) * width) work-items. Request a multiple of $width to avoid padding." maxlog = 1 _id = (f, items) _group = :mxu_padding
+    end
+    linear = select_launch(
+        map(mul_extent, groups, items), items,
+        KI.max_work_group_size(b), (), (), narrow_index_type(b)
+    )
+    return MXULaunch{index_type(linear), width}(configs, Val(cld(given, width) * width))
 end
 
 # `groupsize === nothing` means that the workgroup size will be tuned
@@ -205,7 +241,7 @@ launched with a [`LinearLaunch`](@ref) or [`NDLaunch`](@ref) have to use this.
 launch_workgroupsize(backend, ::NDLaunch, threads, ndrange) = KI.threads_to_workgroupsize(
     threads, extents(ndrange), nd_limits(KI.max_work_group_dims(backend), extents(ndrange))
 )
-launch_workgroupsize(backend, ::Union{LinearLaunch, Nothing}, threads, ndrange) =
+launch_workgroupsize(backend, ::Union{LinearLaunch, MXULaunch, Nothing}, threads, ndrange) =
     KI.threads_to_workgroupsize(threads, extents(ndrange))
 
 
@@ -366,3 +402,17 @@ end
     global_linear(ctx, launch, __iterspace(ctx), __ndrange(ctx))
 @inline validindex(ctx, launch::Launch) =
     validindex(ctx, launch, __iterspace(ctx), __ndrange(ctx))
+
+# An `MXULaunch` is indexed like a `LinearLaunch`, except that the local id isn't bounded by
+# the workgroup size: the padding work-items are past it. These are never valid, and have no
+# position in the iteration space, so it isn't computed for them (`&&`).
+for f in (:group_position, :local_linear, :group_linear)
+    @eval @inline $f(ctx, ::MXULaunch{T}) where {T} = $f(ctx, LinearLaunch{T}())
+end
+@inline local_position(ctx, ::MXULaunch{T}) where {T} =
+    ind2sub(narrow(T, size(workitems(__iterspace(ctx)))), KI.get_local_id(T).x - one(T))
+@inline function validindex(ctx, launch::MXULaunch)
+    T = index_type(launch)
+    return KI.get_local_id(T).x <= prod(narrow(T, size(workitems(__iterspace(ctx))))) &&
+        validindex(ctx, launch, __iterspace(ctx), __ndrange(ctx))
+end

@@ -33,6 +33,10 @@ Currently, the following backends are supported:
 [buildkite-img]: https://badge.buildkite.com/1509baa1122772e8ec377463a6c188753d35b8fcec300a658e.svg?branch=main
 [buildkite-url]: https://buildkite.com/julialang/kernelabstractions-dot-jl
 
+Kernels can declare a matrix workspace with `@mxumem`, accumulate caller-selected
+tile products, and keep C in backend-specific storage until its final store.
+[Single update](examples/tensor_matmul.jl) · [Accumulation across K tiles](examples/tensor_matmul_optimized.jl) · [MXU design and terminology](MXU.md)
+
 License
 -------
 

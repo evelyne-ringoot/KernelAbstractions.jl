@@ -106,6 +106,11 @@ function launch_tuple(obj::Kernel, args::Tuple; ndrange = nothing, workgroupsize
     # nothing to launch (or compile) for an empty ndrange
     skip && return nothing
 
+    # A workspace captures the active device and the requested logical group geometry.
+    if has_mxu_declarations(obj.f)
+        return Base.inferencebarrier(launch_declared_mxu)(obj, args, ndrange, workgroupsize, iterspace)
+    end
+
     # launch on an N-d grid, computing indices in a narrow type, if possible. this doesn't
     # depend on the tuned workgroup size, so the context (and thus the kernel) doesn't either.
     # (not done by `launch_setup`: the launch mode isn't inferred concretely, so returning
@@ -171,10 +176,10 @@ function launch_kernel(
     kernel = if skip_bounds_check(b)
         # hide the check type from inference, so that the lookup compiles once for both
         compiled_tt = Base.compilerbarrier(:type, unchecked ? without_bounds_check(tt) : tt)::Type
-        kernel_function_as(b, obj.f, compiled_tt, tt; compiler_options(obj)...)
+        kernel_function_as(b, obj.f, compiled_tt, tt; compiler_options(obj, launch)...)
     else
         # infer the kernel's type, avoiding dynamic dispatch in the rest of the launch
-        KI.kernel_function(b, obj.f, tt; compiler_options(obj)...)
+        KI.kernel_function(b, obj.f, tt; compiler_options(obj, launch)...)
     end
 
     # tune the workgroup size, keeping the context type (and thus the kernel) the same
@@ -198,7 +203,7 @@ function launch_kernel(
         extent = split_extent(size(cartesian(range)), items)
         if extent !== nothing && split_launch(b, launch, kernel)
             full_tt = Base.compilerbarrier(:type, without_bounds_check(tt))::Type
-            full = kernel_function_as(b, obj.f, full_tt, tt; compiler_options(obj)...)
+            full = kernel_function_as(b, obj.f, full_tt, tt; compiler_options(obj, launch)...)
             if prod(items) <= KI.max_work_group_size(full)
                 launch_split(full, kernel, extent, groups, items, prepend(ctx, kernel_args))
                 return nothing
@@ -325,6 +330,12 @@ end
     return ctx, groups, items
 end
 
+# A workspace has a caller-supplied group size. Round the physical 1-D group up to
+# complete cooperating units; its logical work-items are already recorded in the context.
+function launch_geometry(::Kernel, ::MXULaunch{T, Width, Configs, Items}, subgroups, ndrange, iterspace, ctx, ::Nothing) where {T, Width, Configs, Items}
+    return ctx, (length(blocks(iterspace)), 1, 1), (Items, 1, 1)
+end
+
 # The helpers below avoid splatting the arguments, and `map`, which isn't type stable for 32
 # or more elements.
 
@@ -372,4 +383,41 @@ end
 @inline @generated function prepend(ctx, args::Tuple)
     argexprs = (:(args[$i]) for i in 1:fieldcount(args))
     return KI.inline_body(:((ctx, $(argexprs...))))
+end
+
+## kernels with MXU functions
+
+# A macro-generated kernel accepts the type MXUDeclarations only when it declares a
+# workspace. A forwarding callable can accept *any* argument, including both query types.
+# In that case check what it forwards before running a declaration query on the host.
+function has_mxu_declarations(f::F) where {F}
+    applicable(f, MXUDeclarations) || return false
+    applicable(f, ConstArgs) || return true
+    return Base.promote_op(f, Type{MXUDeclarations}) === MXUDeclarations
+end
+
+function launch_declared_mxu(obj, args, ndrange, workgroupsize, iterspace)
+    b = backend(obj)
+    declarations, has_collectives = obj.f(MXUDeclarations(), map(a -> KI.argconvert(b, a), args)...)
+    if isempty(declarations)
+        # A different method of this kernel uses a workspace.
+        launch_kernel(obj, select_launch(sizes_only(obj), workgroupsize, iterspace), ndrange, workgroupsize, iterspace, args)
+        return nothing
+    end
+    if KernelAbstractions.workgroupsize(obj) <: DynamicSize && workgroupsize === nothing
+        throw(ArgumentError("a kernel with @mxumem requires an explicit workgroup size: construct kernel(backend, size) or pass workgroupsize=size when launching it"))
+    end
+    items = length(workitems(iterspace))
+    configs = map(decl -> mxu_workgroup_config(b, decl..., items, length(declarations)), declarations)
+    launch = mxu_launch(sizes_only(obj), obj.f, iterspace, configs, has_collectives)
+    launch_kernel(obj, launch, kernel_subgroups(obj), ndrange, workgroupsize, iterspace, args, true)
+    return nothing
+end
+
+# A backend may derive compiler options from a static workgroup size. Give it the
+# physical one-dimensional size that will actually be launched.
+compiler_options(obj::Kernel, launch) = compiler_options(obj)
+function compiler_options(obj::Kernel{B, WS, ND}, ::MXULaunch{T, Width}) where {B, WS <: StaticSize, ND <: _Size, T, Width}
+    physical = StaticSize(cld(length(WS()), Width) * Width)
+    return compiler_options(construct(backend(obj), physical, ND(), obj.f))
 end

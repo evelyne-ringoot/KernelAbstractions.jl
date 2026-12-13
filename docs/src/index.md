@@ -235,6 +235,10 @@ end
   compiled once). This lets PoCL vectorize kernels better: an axpy over 10⁵ elements on one
   thread took about 15% longer than a serial loop, rather than 3× (x86) to 7× (Apple M1) as
   long. `muladd` is computed with fused multiply-adds on CPUs that have them.
+- [`@mxumem`](@ref) declares the logical tile and resources for a workgroup to
+  [accumulate matrix products](@ref mxu). The caller chooses global or shared matrix
+  regions. The backend distributes each tile to native matrix instructions or a
+  scalar implementation for the requested precision.
 
 ## Semantic differences
 

@@ -107,6 +107,63 @@ narrow index type such as `Int32` when the iteration space fits, which is why th
 too, as KernelInterface specifies. For the same reason, backends **must not** override
 `__validindex` or the `__index_*` functions.
 
+Kernels with [`@mxumem`](@ref) use a linear [`MXULaunch`](@ref KernelAbstractions.MXULaunch)
+and carry their workspaces in the kernel context. KA rounds the hardware workgroup up to
+whole subgroups, preserves the logical iteration space and assigns register fragments
+within each caller-selected tile. The default implementation uses Julia scalar arithmetic.
+A backend's `compiler_options` hook sees the physical, linear workgroup size for
+a statically sized MXU kernel.
+A backend can specialize `mxu_supports_software` for its scalar precision requirements.
+
+At launch, `mxu_workgroup_config` asks the backend once for `mxu_instruction` using the
+precision, shape and workgroup geometry. The default selects a register instruction from
+`mxu_shapes`. CUDA prefers `tcgen05` for eligible B200 launches and otherwise tries warp
+MMA. Returning `nothing` selects software when the precision supports it.
+
+An existing KA backend inherits software execution for supported scalar types.
+To add a native register instruction, supply five methods. Device methods
+dispatch on `cfg::MXUConfig{M,N,K,TA,TC,Width,Backend}`.
+
+| Method | What the backend supplies |
+| --- | --- |
+| `mxu_shapes(backend, TA, TC)` | Supported native `(M,N,K)` shapes in preference order, or `()`. |
+| `mxu_operand(cfg)` | An `MXURegisterLayout(TA, R, position)` giving the lane's native register type `R` and the matrix coordinates of its elements. |
+| `mxu_accumulator_position(cfg, e)` | Zero-based row and column of the lane's C element `e`. |
+| `mxu_accumulator_type(cfg)` | The native register type with the same bits, in order, as the lane's tuple of `TC` elements. |
+| `mxu_muladd(cfg, a, b, c)` | The instruction that accumulates the two prepared operands into C and returns the result. |
+
+For zero-based element `e`, the input layout's `position(e)` gives row and K offsets
+in A. KA reverses the coordinates for B, zero-fills outside the source view and
+packs the gathered bits into `R`. For a native vector word, KA constructs the vector from its
+scalar elements so the compiler can retain it in registers. AMD WMMA and MFMA each use one
+layout for both operands.
+For asymmetric instructions, specialize `mxu_operand(cfg, Val(:a))` and
+`mxu_operand(cfg, Val(:b))` with the actual matrix coordinates for each side.
+KA uses the C coordinate map for both loading and storing.
+
+The register schedule assigns pieces to consecutive groups of lanes. Different
+subgroups can receive different numbers of pieces. An adapter using subgroup
+instructions needs the layout and participation guarantees described by
+[`KI.supports_linear_subgroups`](@ref KernelInterface.supports_linear_subgroups) and
+[`KI.supports_independent_subgroups`](@ref KernelInterface.supports_independent_subgroups).
+A target that requires workgroup-wide convergence can implement the whole-workgroup
+operation below and issue its instructions in the same order in every subgroup.
+
+A whole-workgroup instruction uses the same K loop. On B200 every warp participates in each step.
+
+| Hook | B200 implementation |
+| --- | --- |
+| `mxu_instruction(backend, tile, items, declarations)` | Selects an instruction for the precision, tile dimensions, workgroup size and workspace count. |
+| `mxu_storage(cfg)`, `mxu_release(work)` | Reserve shared A/B panels and tensor memory for C at entry, then release the workspace at exit. |
+| `mxu_operation(work)`, `mxu_width`, `mxu_index`, `mxu_count` | Give KA the operation and its `(rows, columns, K_step)`. The whole workgroup owns one output piece. |
+| `mxu_operand(work, side)` | Describes the A or B panel and its shared matrix. The matrix's indexing defines the layout for KA's bounded cooperative copy. |
+| `mxu_load_c(work, C, i, j)`, `mxu_store!(work, C, i, j, acc)` | Transfer C between the caller's view and tensor memory. The accumulator carries its address and completion phase. |
+| `mxu_muladd(work, a, b, acc)` | Wait for both prepared operands, issue the native multiply and return the updated accumulator. |
+
+An optional `mxu_load_operand(dest, X, i, j)` can issue an asynchronous copy for eligible
+sources. The following multiply must wait for its completion. Every subgroup must reach
+workgroup barriers, including subgroups with no output piece.
+
 A backend can still implement `(obj::KernelAbstractions.Kernel{MyBackend})(args...; ndrange, workgroupsize)`
 to launch kernels itself, e.g. while it is being ported to KernelInterface. That relies on
 KernelAbstractions internals: it has to choose the launch with
