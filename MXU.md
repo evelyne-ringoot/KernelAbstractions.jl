@@ -1,58 +1,40 @@
 # MXU development notes
 
-This guide summarizes the matrix-multiply unit (MXU) work and links to the full briefs,
-research, reviews, and drafts collected from the repository root.
+Each workgroup declares `@mxumem (TA, TC) (M,N,K)` and chooses its input and output
+regions. For a sequence of pairs, `mxu_load_c` seeds its accumulator, `mxu_muladd`
+updates it, and `mxu_store!` publishes the result. `mxu_muladd!` combines these steps for one pair.
+[Kernel guide](docs/src/kernels.md) · [Terminology](draft_pr.md#terminology) · [Single update](examples/tensor_matmul.jl) · [Accumulator across K tiles](examples/tensor_matmul_optimized.jl) · [Shared C example](examples/tensor_matmul_shared.jl)
 
-Prioritize no impact on existing performance and compilation, low impact on precompile
-time, abstraction, and a low amount of code. Add a few low-level hooks that fit into the
-same high-level interface. The pre-change KernelAbstractions library is the standard
-for high-quality, low-volume, performant, abstract code.
+## Reviewing MXU abstractions
 
-The implementation provides five block operations (`mxu_load_a`, `mxu_load_b`,
-`mxu_fill`, `mxu_muladd`, `mxu_store!`), a software fallback, and NVIDIA and AMD
-instruction adapters. `mxu_config` selects the instruction and block shape.
-`mxu_blocks` distributes output blocks, and `mxu_muladd!` computes a whole product
-for one output block and adds it to C. The kernel rules and source describe the
-implemented interface. [Kernel guide](docs/src/kernels.md) ·
-[Configuration and operations](src/mxu.jl) ·
-[Block helpers](src/mxu_blocks.jl)
+For each type, branch and helper, ask “Is there a simpler way to express the same behavior?”
+Look for duplicated decisions across the whole change. AMD’s register adapter is a compact
+example of how this library uses dispatch. [AMD adapter](ext/AMDGPUExt.jl)
 
-Recorded execution covers an NVIDIA RTX 4060 Laptop GPU and the PoCL CPU backend.
-AMD instruction emission was checked offline. Native Hopper and Blackwell instructions,
-Metal matrices, and OpenCL cooperative matrices remain development proposals in these
-documents. Test and benchmark reports belong with the revision and device that produced
-them. [PR draft](draft_pr.md#testing)
+- The caller owns the matrix regions, the outer K loop and C’s lifetime. KA splits the tile
+  and handles bounds. A backend supplies its instruction, layout and any storage or synchronization
+  the hardware requires. [Workgroup implementation](src/mxu_workgroup.jl) · [Backend hooks](docs/src/implementations.md)
+- Describe supported combinations of precision and shape in small tables when they share a method
+  definition. Dispatch to named native operations. Keep register packing and the foreign call together.
+- Prefer Julia views and existing backend copy and allocation primitives. Use a `for` loop for side
+  effects and `ntuple` to build a fixed-size value. Document a compiler-driven exception beside the code.
+- Share a coordinate map when ownership agrees. Register layouts can describe both a row of A and a
+  column of B. Loading and storing C can share its map while keeping their transfer directions and fences explicit.
+- Match how the instruction consumes its data. A tuple and an LLVM vector can have the same bits
+  and compile differently. Building each native vector word directly lets the common loader keep it in registers.
+- Check seeded results, clipped tiles, strided or gathered views and independent A/B/C placement.
+  Compare instructions, register spills and fastest synchronized warm timings for the full public
+  kernel on the same inputs and hardware. An isolated instruction can miss per-element calls in a
+  composed fragment. For core changes, also compare precompilation and ordinary kernels with `main`.
+  [Tests](test/mxu_workgroup.jl) · [Benchmark](examples/tensor_matmul_benchmark.jl)
 
-| Need | Document |
-| --- | --- |
-| Understand the change, coverage, tests, benchmarks, and limitations | [PR draft](draft_pr.md) |
-| Run the tests, examples, instruction checks, and benchmark on another device | [Hardware brief](brief_hardware_agents.md) |
-| Follow how a CPU kernel reaches OpenCL and PoCL | [OpenCL introduction](opencl.md#codex-opencl-brief) |
-| Investigate native matrices through SPIR-V, OpenCL, and PoCL | [OpenCL research and missing compiler/runtime support](opencl.md#opencl-issue) |
-| Investigate Apple SIMD-group matrix operations and edge handling | [Metal integration proposal](metal_integration.md) |
-| Diagnose the recorded NVIDIA assembler failure | [ptxas bug report and reproducer](draft_ptxas_issue.md) |
+## Hardware validation and history
 
-The overlapping Hopper and Blackwell briefs explore different API and storage choices.
-Their version numbers label alternatives. The proposals describe further work, and their
-recommendations differ.
+Record the revision, device, resource use and timings in the PR draft.
+[AMD validation](brief_hardware_agents.md) · [Intel Max 1550 handoff](brief_intel_xmx.md) · [Validation results](draft_pr.md#testing)
 
-| Brief | Proposal or question |
-| --- | --- |
-| [Blackwell v1](nvidia_design.md#brief-blackwell-v1) | Establish the hardware constraints and propose how native instructions could fit. |
-| [Blackwell v2](nvidia_design.md#brief-blackwell-v2) | Rejected because of complexity. Uses 128-work-item MXUs, shared operand buffers, explicit completion, and alternating stages. |
-| [Blackwell v3](nvidia_design.md#brief-blackwell-v3) | Keep the five block operations and stage and wait inside multiplication, with tensor-memory lifetime managed around the kernel. |
-| [Blackwell v5](nvidia_design.md#brief-blackwell-v5) and [NVIDIA research](nvidia_design.md#proposal-nvidia-mxu-abstraction) | Put native staging, multiplication, waiting, and resource lifetime inside the whole-product `mxu_muladd!` call. |
-| [Scoped Blackwell accumulator](api_design.md#codex-blackwell-brief) | Let a workgroup own an accumulator for a scope and update it in place across the K loop. |
-| [Explicit resource operations](api_design.md#codex-brief) | Expose acquire, prepare, multiply, wait, and store so the kernel controls operand reuse and multiple live accumulators, with a review appended. |
-| [Cooperative helpers](api_design.md#coop-brief) | Share staging and edge-handling helpers across backends that load matrix blocks collectively. |
+The subgroup prototype and its measurements are preserved at `6c53d05` on
+`er/tensorcores`. The archived briefs record its API alternatives and hardware
+research. [API proposals](https://github.com/evelyne-ringoot/KernelAbstractions.jl/blob/6c53d05a0ab50d8a410f06a23dbfe2072fbeb0c8/api_design.md) · [NVIDIA designs and sources](https://github.com/evelyne-ringoot/KernelAbstractions.jl/blob/6c53d05a0ab50d8a410f06a23dbfe2072fbeb0c8/nvidia_design.md) · [Handover and decisions](https://github.com/evelyne-ringoot/KernelAbstractions.jl/blob/6c53d05a0ab50d8a410f06a23dbfe2072fbeb0c8/decisions.md)
 
-The common experiment is to measure the existing `mma.sync` path on the target GPU,
-prove one native block multiplication correct, then compare native execution and
-resource costs. The detailed hardware checklist is in the hardware brief. The API
-choices above depend on ownership of live accumulators, barrier participation, and
-safe reuse of operand storage. [Hardware brief](brief_hardware_agents.md)
-
-The owner confirmed that all review items are resolved. For the reasoning behind earlier
-choices, read the full handover. Descriptions and source line numbers in dated documents
-refer to their recorded snapshots. [Review status](decisions.md#review-status) ·
-[Implementation handover and decisions](decisions.md#full-agent-debrief-claude)
+The PR covers the proposed Metal, OpenCL and PoCL adapters. [Future extensions](draft_pr.md#future-extensions) · [Archived Metal proposal](https://github.com/evelyne-ringoot/KernelAbstractions.jl/blob/6c53d05a0ab50d8a410f06a23dbfe2072fbeb0c8/metal_integration.md) · [Archived OpenCL research](https://github.com/evelyne-ringoot/KernelAbstractions.jl/blob/6c53d05a0ab50d8a410f06a23dbfe2072fbeb0c8/opencl.md#opencl-issue)

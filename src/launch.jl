@@ -41,14 +41,18 @@ in the padded iteration space. It still returns `Int`s.
 struct NDLaunch{T <: Integer} end
 
 """
-    MXULaunch{T, Width}()
+    MXULaunch{T, Width}(configs, workitems)
 
-Launch configuration for a kernel that takes an [`MXUConfig`](@ref) with MXUs of `Width`
-work-items. It is a [`LinearLaunch`](@ref) whose hardware workgroups are padded to a
-multiple of `Width`, so that every MXU has all its work-items. The work-items past
-`workitems(iterspace)` are padding, like those outside of the `ndrange`.
+A linear launch carrying the plans of the kernel's [`@mxumem`](@ref) declarations.
+The hardware workgroup is rounded up to a multiple of `Width`. Standard indices and
+the workgroup size retain their logical values.
 """
-struct MXULaunch{T <: Integer, Width} end
+struct MXULaunch{T <: Integer, Width, Configs, Items}
+    configs::Configs
+    workitems::Val{Items}
+end
+MXULaunch{T, Width}(configs, workitems::Val{Items}) where {T, Width, Items} =
+    MXULaunch{T, Width, typeof(configs), Items}(configs, workitems)
 
 const Launch = Union{LinearLaunch, NDLaunch, MXULaunch}
 
@@ -100,6 +104,27 @@ function select_launch(kernel::Kernel, workgroupsize, iterspace)
         KI.max_work_group_size(b), KI.max_work_group_dims(b), KI.max_num_groups(b),
         narrow_index_type(b); fold_items
     )
+end
+
+# A linear launch gives register fragments consecutive work-items for any logical
+# group shape. Each physical workgroup has room for whole cooperating units.
+function mxu_launch(obj::Kernel, @nospecialize(f), iterspace, configs, has_collectives)
+    b = backend(obj)
+    groups, items = size(blocks(iterspace)), size(workitems(iterspace))
+    width = reduce(lcm, map(mxu_width, configs))
+    given = prod(items)
+    if !iszero(given % width)
+        # Group reductions and scans index their local memory by logical work-item.
+        has_collectives && throw(
+            ArgumentError("A kernel with MXU functions and group reductions or scans needs a workgroup size that is a multiple of $width, got $given")
+        )
+        @warn "This kernel uses MXUs of $width work-items: the requested workgroup size $items is padded from $given to $(cld(given, width) * width) work-items. Request a multiple of $width to avoid padding." maxlog = 1 _id = (f, items) _group = :mxu_padding
+    end
+    linear = select_launch(
+        map(mul_extent, groups, items), items,
+        KI.max_work_group_size(b), (), (), narrow_index_type(b)
+    )
+    return MXULaunch{index_type(linear), width}(configs, Val(cld(given, width) * width))
 end
 
 # `groupsize === nothing` means that the workgroup size will be tuned
