@@ -155,12 +155,16 @@ end
 end
 @inline mxu_update_fragment(op, A, B, i, j, step, c) = mxu_accumulate(op, A, B, i, j, step, c)
 
-# Lanes holding fragments read whole blocks when every instruction tile of every K step
-# lies inside A and B. Clipped tiles and partial steps keep the zero-filling reads.
+# Lanes holding native fragments read whole blocks when every instruction tile of every K
+# step lies inside A and B. Clipped tiles and partial steps keep the zero-filling reads.
+# So does software: Intel's compiler fails to build its loop without the bounds checks.
 @inline mxu_native(op::LaneMXU) = mxu_instruction(op)()
 @inline mxu_native(op) = op
-@inline function mxu_update_fragment(op::MXUConfig, A, B, i, j, step, c)
-    native, (m, n) = mxu_native(op), mxu_shape(op)
+@inline mxu_update_fragment(op::MXUConfig, A, B, i, j, step, c) =
+    mxu_update_fragment(op, mxu_native(op), A, B, i, j, step, c)
+@inline mxu_update_fragment(op, ::SoftMXU, A, B, i, j, step, c) = mxu_accumulate(op, A, B, i, j, step, c)
+@inline function mxu_update_fragment(op, native, A, B, i, j, step, c)
+    m, n = mxu_shape(op)
     a = mxu_whole(mxu_operand(native, Val(:a)), A, i, 1, m, size(A, 2))
     b = mxu_whole(mxu_operand(native, Val(:b)), B, 1, j, size(B, 1), n)
     if a === nothing || b === nothing || !iszero(size(A, 2) % step) || !all(iszero, mxu_shape(op) .% mxu_shape(native))
