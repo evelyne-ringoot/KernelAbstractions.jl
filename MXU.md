@@ -28,10 +28,26 @@ example of how this library uses dispatch. [AMD adapter](ext/AMDGPUExt.jl)
   composed fragment. For core changes, also compare precompilation and ordinary kernels with `main`.
   [Tests](test/mxu_workgroup.jl) · [Benchmark](examples/tensor_matmul_benchmark.jl)
 
+### General Julia rules
+
+Name each concept once as a generic function, let types choose the implementation and keep
+macros for syntax.
+
+- Define a small vocabulary of functions with a written contract. Implementations are methods.
+- Replace `if x isa T` with methods. Ask for a capability through a trait with a safe default
+  instead of naming a backend.
+- Require a small core, derive defaults from it and make a native fast path one more specific method.
+- Put facts known early into type parameters, so the unused branch compiles away.
+- Give behaviour a type when someone must dispatch on it, such as a callable struct instead of a closure.
+- A macro expands to a plain function call. Generate families of methods with `@eval`. Keep
+  `@generated` for answers that depend on a type's structure.
+- Test the contract with one suite that takes the implementation as an argument.
+- Keep `@inline`, `@noinline` and function barriers apart from the design, with a comment saying why.
+
 ## Hardware validation and history
 
 Record the revision, device, resource use and timings in the PR draft.
-[AMD validation](brief_hardware_agents.md) · [Intel Max 1550 handoff](brief_intel_xmx.md) · [Validation results](draft_pr.md#testing)
+[AMD validation](brief_hardware_agents.md) · [H100 handoff](brief_h100.md) · [B200 handoff](brief_b200.md) · [Validation results](draft_pr.md#testing)
 
 The subgroup prototype and its measurements are preserved at `6c53d05` on
 `er/tensorcores`. The archived briefs record its API alternatives and hardware

@@ -255,24 +255,17 @@ end
     return full ? Val(true) : Val(false)
 end
 
-# A dense global matrix gives the address and byte stride; unit-range views reindex into it.
-@inline global_source(X, i, j) = nothing
-@inline global_source(X::CUDACore.Const, i, j) = global_source(X.a, i, j)
-@inline function global_source(X::CuDeviceMatrix{T, AS.Global}, i, j) where {T}
-    src = @inbounds pointer(X, LinearIndices(X)[i, j])
-    return reinterpret(Core.LLVMPtr{UInt128, AS.Global}, src), UInt(stride(X, 2)) * sizeof(T)
-end
-@inline function global_source(X::SubArray{T, 2, P, <:Tuple{AbstractUnitRange, AbstractUnitRange}}, i, j) where {T, P}
-    rows, cols = parentindices(X)
-    return @inbounds global_source(parent(X), rows[i], cols[j])
-end
+# A dense global matrix gives the address and byte stride of the panel's source vectors.
+@inline KA.mxu_dense(X::CUDACore.Const) = KA.mxu_dense(X.a)
+@inline KA.mxu_dense(X::CuDeviceMatrix{T, AS.Global}) where {T} = KA.MXUDense(pointer(X), sizeof(T) * size(X, 1), size(X))
 @inline function vector_source(dest, X, i, j)
     eltype(X) === eltype(dest) && firstindex(X, 1) == firstindex(X, 2) == 1 || return nothing
     i - 1 + size(dest, 1) <= size(X, 1) && j - 1 + size(dest, 2) <= size(X, 2) || return nothing
-    source = global_source(X, i, j)
-    isnothing(source) && return nothing
-    src, ld = source
-    return iszero((UInt(src) | ld) & 15) ? source : nothing  # align the first vector and each column
+    D = KA.mxu_dense(X)
+    isnothing(D) && return nothing
+    src, ld = D.first + sizeof(eltype(X)) * (i - 1) + (j - 1) * D.stride, UInt(D.stride)
+    iszero((UInt(src) | ld) & 15) || return nothing  # align the first vector and each column
+    return reinterpret(Core.LLVMPtr{UInt128, AS.Global}, src), ld
 end
 
 # Each work-item copies its 16-byte vectors. A and B choose their sources independently.

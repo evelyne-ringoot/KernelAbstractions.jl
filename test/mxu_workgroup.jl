@@ -85,8 +85,8 @@ end
     end
 end
 
-@kernel function workgroup_mxu_simple!(C, A, B, dims::Val{Dims} = Val((7, 5, 9))) where {Dims}
-    work = @mxumem (eltype(A), eltype(C)) Dims
+@kernel function workgroup_mxu_simple!(C, A, B, dims::Val{Dims} = Val((7, 5, 9)), ::Val{Factor} = Val(())) where {Dims, Factor}
+    work = @mxumem (eltype(A), eltype(C)) Dims factor = Factor
     @uniform mxu_muladd!(work, C, A, B)
 end
 
@@ -221,6 +221,8 @@ function workgroup_mxu_check_mma(launch, expected)
         @test count("tcgen05.alloc.cta_group::1.", ptx) == 1
         @test occursin("tcgen05.mma.cta_group::1.kind::f16", ptx)
         @test occursin("tcgen05.dealloc.cta_group::1.", ptx)
+    elseif expected === :dpas
+        @test occursin("OpSubgroupMatrixMultiplyAccumulateINTEL", ptx)
     else
         @test occursin("mma.sync.aligned.", ptx)
         @test !occursin("tcgen05.alloc", ptx)
@@ -232,6 +234,8 @@ function workgroup_mxu_tests(backend, AT)
     b = backend()
     cuda = Base.get_extension(KernelAbstractions, :CUDACoreExt)
     cuda_mma, sm100 = workgroup_mxu_cuda_target(cuda, b)
+    intel = Base.get_extension(KernelAbstractions, :oneAPIExt)
+    register = cuda_mma ? :warp : intel !== nothing && b isa intel.oneAPIBackend && intel.xmx() ? :dpas : nothing
     subgroup = KernelAbstractions.KI.supports_subgroups(b) ? KernelAbstractions.KI.sub_group_size(b) : 32
     rng = Random.MersenneTwister(202612)
     a = Float16.(rand(rng, -3:3, 79, 83))
@@ -350,7 +354,7 @@ function workgroup_mxu_tests(backend, AT)
         product = Float32.(a[2:14, 1:19]) * Float32.(bmat[1:19, 3:13])
         for resident in (false, true)
             C, other = AT(copy(c)), AT(-c)
-            workgroup_mxu_check_mma(cuda_mma ? :warp : nothing) do
+            workgroup_mxu_check_mma(register) do
                 workgroup_mxu_two!(b, (16, 16))(C, other, av, bv, Val(resident); ndrange = (16, 16))
             end
             synchronize(b)
@@ -421,7 +425,7 @@ function workgroup_mxu_tests(backend, AT)
             reference = initial + Float32.(left) * Float32.(right)
             reference[1, 1] = 1
             out, lhs, rhs = AT(initial), AT(left), AT(right)
-            workgroup_mxu_check_mma(sm100 ? :tcgen05 : cuda_mma ? :warp : nothing) do
+            workgroup_mxu_check_mma(sm100 ? :tcgen05 : register) do
                 workgroup_mxu_simple!(b, group)(out, lhs, rhs, Val((tile..., k)); ndrange = group)
             end
             synchronize(b)
@@ -544,7 +548,7 @@ function workgroup_mxu_tests(backend, AT)
         cv = view(C, 2:2:12, Base.IdentityUnitRange(3:7))
         @test (firstindex(av, 1), firstindex(bv, 1), firstindex(cv, 2)) == (2, 3, 3)
         for group in ((8, 8), (8, 16), (16, 16))
-            expected = sm100 && prod(group) >= 128 ? :tcgen05 : cuda_mma ? :warp : nothing
+            expected = sm100 && prod(group) >= 128 ? :tcgen05 : register
             workgroup_mxu_check_mma(expected) do
                 workgroup_mxu_simple!(b)(cv, av, bv, Val((64, 64, 64)); ndrange = group, workgroupsize = group)
             end
@@ -556,6 +560,20 @@ function workgroup_mxu_tests(backend, AT)
         synchronize(b)
         reference[2:2:12, 3:7] .-= 42
         @test Array(C) == reference
+
+        # Aligned contiguous views read whole blocks where every K step lies inside them.
+        # A declared K below the instruction's and a partial last step still read zeros.
+        for (K, k) in ((32, 32), (8, 8), (32, 24))
+            left, right = fill(Float16(NaN), 72, 40), fill(Float16(NaN), 40, 72)
+            a, bm = Float16.(rand(rng, -3:3, 64, k)), Float16.(rand(rng, -3:3, k, 64))
+            left[5:68, 3:(k + 2)], right[3:(k + 2), 5:68] = a, bm
+            seed = Float32.(rand(rng, 1:6, 64, 64))
+            C = AT(seed)
+            av, bv = view(AT(left), 5:68, 3:(k + 2)), view(AT(right), 3:(k + 2), 5:68)
+            workgroup_mxu_simple!(b, 128)(C, av, bv, Val((64, 64, K)), Val((2, 2)); ndrange = 128)
+            synchronize(b)
+            @test Array(C) == seed .+ Float32.(a) * Float32.(bm)
+        end
     end
 
     @testset "declared dimensions" begin

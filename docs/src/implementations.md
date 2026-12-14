@@ -141,6 +141,13 @@ For asymmetric instructions, specialize `mxu_operand(cfg, Val(:a))` and
 `mxu_operand(cfg, Val(:b))` with the actual matrix coordinates for each side.
 KA uses the C coordinate map for both loading and storing.
 
+For a native instruction, KA chooses the reads of A and B once per K loop. When every
+instruction tile of every K step lies inside both operands, the loop reads them without bounds
+checks. Clipped tiles, partial K steps and the software path keep the zero-filling reads. A register that holds consecutive rows of one
+column can give `MXUColumn(col)` as its position. Once `mxu_dense(X)` returns an `MXUDense`
+for the backend's device matrix, KA loads such a register with one vector load from 4-byte
+aligned operands. Intel XMX uses this for both operands.
+
 The register schedule assigns pieces to consecutive groups of lanes. Different
 subgroups can receive different numbers of pieces. An adapter using subgroup
 instructions needs the layout and participation guarantees described by

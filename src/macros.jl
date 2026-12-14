@@ -69,7 +69,8 @@ function __kernel(expr, __source__::LineNumberNode, __module__::Module, force_in
     def_gpu[:body] = body
     workspace = isempty(workspaces) ? nothing : __module__
     unsafe_indices && workspace !== nothing && error("`@mxumem` requires a bounds-checked kernel")
-    collectives = find_collective(def[:body], workspace === nothing ? __module__ : nothing)
+    workspace === nothing && reject_mxu_call(def[:body], __module__, "requires a workspace declared with `@mxumem`")
+    collectives = find_collective(def[:body])
 
     def_gpu[:name] = gpu_name = Symbol(:gpu_, name)
     # a kernel returns `nothing` anyway, but a `ConstArgs` query returns its mask
@@ -419,17 +420,13 @@ function is_scope_construct(expr::Expr)
     # expr.head === :let
 end
 
-function find_collective(stmt, check_mxu)
-    stmt isa Expr || return false
-    stmt.head === :quote && (check_mxu = nothing)
-    if check_mxu !== nothing && is_mxu_call(stmt, check_mxu)
-        error("`$(callee_name(stmt))` requires a workspace declared with `@mxumem`, found `$stmt`")
+function find_collective(stmt)
+    result = Ref(false)
+    postwalk(stmt) do expr
+        result[] |= is_collective(expr)
+        expr
     end
-    found = is_collective(stmt)
-    for arg in stmt.args
-        found |= find_collective(arg, check_mxu)
-    end
-    return found
+    return result[]
 end
 
 # Whether `stmt` contains a `@synchronize`, or a collective like `@groupreduce` that all

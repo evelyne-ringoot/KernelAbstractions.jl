@@ -125,6 +125,57 @@ mxu_words(::Type{T}, R::Type{Tuple{W, Vararg{W, N}}}) where {T, W, N} =
     return reinterpret(R, words)
 end
 
+# A K loop whose reads all lie inside A and B needs no zero-fill. It runs on the regions
+# below, chosen once per loop: a bounds check inside the loop costs registers even when
+# it always passes.
+
+# X, where the caller has checked a block of reads.
+struct MXUWhole{T, X <: AbstractMatrix{T}} <: AbstractMatrix{T}
+    parent::X
+end
+Base.size(X::MXUWhole) = size(X.parent)
+@inline mxu_get(::Type{T}, X::MXUWhole, i, j) where {T} =
+    convert(T, @inbounds X.parent[mxu_indices(X.parent, i, j)...])
+
+# Dense device memory: the address of its first element and the bytes between its columns.
+struct MXUDense{T, AS} <: AbstractMatrix{T}
+    first::Core.LLVMPtr{T, AS}
+    stride::Int
+    size::Dims{2}
+end
+Base.size(X::MXUDense) = X.size
+# A backend names its dense device matrix. Unit-range views reindex into it.
+@inline mxu_dense(X) = nothing
+@inline function mxu_dense(X::SubArray{T, 2, <:Any, <:Tuple{AbstractUnitRange, AbstractUnitRange}}) where {T}
+    D = mxu_dense(parent(X))
+    D === nothing && return nothing
+    i, j = first.(parentindices(X)) .- first.(axes(parent(X)))
+    return MXUDense(D.first + sizeof(T) * i + j * D.stride, D.stride, size(X))
+end
+
+# The position of a register that holds consecutive rows of one column of its
+# instruction tile. From dense memory it is one vector load.
+struct MXUColumn{I}
+    col::I
+end
+@inline (column::MXUColumn)(e) = (e, column.col)
+
+# The rows×cols block at (i, j) of X as this lane reads it, or nothing when it leaves X.
+@inline mxu_whole(layout, X, i, j, rows, cols) =
+    i + rows - 1 <= size(X, 1) && j + cols - 1 <= size(X, 2) ? mxu_whole(layout, X, i, mxu_dense(X)) : nothing
+@inline mxu_whole(layout, X, i, dense) = MXUWhole(X)
+# A vector load is declared 4-byte aligned, which the address, the column stride and the
+# register size must keep. Its 32-bit column product is one multiply on every device.
+@inline function mxu_whole(layout::MXURegisterLayout{T, R, <:MXUColumn}, X, i, D::MXUDense{T}) where {T, R}
+    aligned = iszero((UInt(D.first) + sizeof(T) * (i - 1) | D.stride | sizeof(R)) & 3)
+    aligned & (max(D.stride, size(X, 2)) <= typemax(Int32)) || return nothing
+    return MXUDense(D.first + layout.position.col * D.stride, D.stride, D.size)
+end
+@inline function mxu_load_operand(::MXURegisterLayout{T, R}, X::MXUDense{T, AS}, i, j) where {T, R, AS}
+    address = X.first + sizeof(T) * (i - 1) + widemul((j - 1) % Int32, X.stride % Int32)
+    return unsafe_load(reinterpret(Core.LLVMPtr{R, AS}, address), 1, Val(4))
+end
+
 # Work-items fill a shared destination in column-major logical order. A backend
 # can specialize the transfer for sources that support a native block copy.
 @inline mxu_load_operand(dest::AbstractMatrix, X, i, j) =
