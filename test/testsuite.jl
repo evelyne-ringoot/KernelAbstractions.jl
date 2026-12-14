@@ -46,7 +46,7 @@ include("specialfunctions.jl")
 include("random.jl")
 include("spawn.jl")
 include("groupreduce.jl")
-include("mxu.jl")
+include("mxu_workgroup.jl")
 
 function testsuite(backend, backend_str, backend_mod, AT, DAT; skip_tests = Set{String}())
     @conditional_testset "Unittests" skip_tests begin
@@ -130,7 +130,7 @@ function testsuite(backend, backend_str, backend_mod, AT, DAT; skip_tests = Set{
     end
 
     @conditional_testset "MXU" skip_tests begin
-        mxu_testsuite(backend, AT)
+        workgroup_mxu_tests(backend, AT)
     end
 
     return

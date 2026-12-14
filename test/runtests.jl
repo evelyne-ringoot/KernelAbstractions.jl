@@ -1918,66 +1918,118 @@ struct MXUBackend <: KernelAbstractions.Backend end
 KernelAbstractions.KernelInterface.supports_subgroups(::MXUBackend) = true
 KernelAbstractions.KernelInterface.sub_group_size(::MXUBackend) = 8
 KernelAbstractions.mxu_shapes(::MXUBackend, ::Type{Float16}, ::Type{Float32}) = ((4, 4, 4), (8, 2, 4))
-@testset "mxu_config" begin
+const TestRegisterMXU = KernelAbstractions.MXUConfig{4, 4, 4, Float16, Float32, 8, MXUBackend}
+KernelAbstractions.mxu_operand(::TestRegisterMXU) = KernelAbstractions.MXURegisterLayout(Float16, NTuple{4, Float16}, k -> (1, k))
+KernelAbstractions.mxu_accumulator_type(::TestRegisterMXU) = NTuple{2, VecElement{Float32}}
+KernelAbstractions.mxu_accumulator_position(::TestRegisterMXU, e) = (e, 0)
+KernelAbstractions.compiler_options(obj::KernelAbstractions.Kernel{MXUBackend}) =
+    (; group = KernelAbstractions.workgroupsize(obj), custom = true)
+
+module MXUOverloads
+    using KernelAbstractions
+    import KernelAbstractions as KA
+    mxu_muladd!(x) = x + 1
+    const ordinary = @kernel function mixed!(out)
+        i = @index(Global, Linear)
+        out[i] = mxu_muladd!(i)
+    end
+    @kernel function mixed!(out, ::Val{false})
+        work = KA.@mxumem (Int32, Int32) (4, 3, 2)
+        i = @index(Global, Linear)
+        out[i] = KernelAbstractions.mxu_shape(work)[1]
+    end
+    @kernel function mixed!(out, ::Val{true})
+        work = @mxumem (Int32, Int32) (4, 3, 2)
+        total = @groupreduce(+, Int32(1), Int32(0))
+        i = @index(Global, Linear)
+        out[i] = total
+    end
+    @kernel function chained_defaults!(out, ::Val{N} = Val(2), ::Val{K} = Val(N + 1)) where {N, K}
+        work = @mxumem (Int32, Int32) (1, 1, K)
+        i = @index(Global, Linear)
+        out[i] = KA.mxu_shape(work)[3]
+    end
+end
+
+@testset "workspace declarations and ordinary kernels" begin
     KA = KernelAbstractions
-    # in software without instructions: blocks of 32×32×16 by default, on MXUs of 32
-    # work-items
-    cfg = KA.mxu_config(NewBackend(), Float32, Float64)
-    @test cfg === KA.MXUConfig{32, 32, 16, Float32, Float64, 32, Nothing}()
-    @test KA.mxu_shape(cfg) == (32, 32, 16)
-    @test KA.mxu_width(cfg) == 32
-    @test KA.mxu_shapes(NewBackend(), Float16, Float32) == ()
-    @test KA.mxu_config(NewBackend(), Float32, Float64; shape = (5, 3, 2)) ===
-        KA.MXUConfig{5, 3, 2, Float32, Float64, 32, Nothing}()
-
-    # With instructions: on the sub-groups of the device, in parts of the shape of one of
-    # them. By default the blocks have the shape of the first one.
-    b = MXUBackend()
-    part(shape...) = KA.MXUConfig{shape..., Float16, Float32, 8, MXUBackend}
-    @test KA.mxu_config(b, Float16, Float32) === KA.MXUConfig{4, 4, 4, Float16, Float32, 8, part(4, 4, 4)}()
-    @test KA.mxu_config(b, Float16, Float32; shape = (8, 2, 4)) ===
-        KA.MXUConfig{8, 2, 4, Float16, Float32, 8, part(8, 2, 4)}()
-    # Blocks of any other shape are multiplied in parts of the first one whose shape divides
-    # theirs, or else of the first one.
-    @test KA.mxu_config(b, Float16, Float32; shape = (16, 6, 4)) ===
-        KA.MXUConfig{16, 6, 4, Float16, Float32, 8, part(8, 2, 4)}()
-    @test KA.mxu_config(b, Float16, Float32; shape = (5, 3, 2)) ===
-        KA.MXUConfig{5, 3, 2, Float16, Float32, 8, part(4, 4, 4)}()
-    @test KA.mxu_config(b, Float16, Float32; shape = (16, 16, 16)) ===
-        KA.MXUConfig{16, 16, 16, Float16, Float32, 8, part(4, 4, 4)}()
-    # and in software for the types that the device has no instructions for
-    @test KA.mxu_config(b, Float32, Float32) === KA.MXUConfig{32, 32, 16, Float32, Float32, 8, Nothing}()
-    # A `factor` is as many times the default shape, in the dimensions it has: that many
-    # instructions, or in software that many times 32×32×16, which is (8, 8, 4) instructions.
-    @testset "factor $factor" for (factor, shape) in ((2,) => (8, 4, 4), (2, 4) => (8, 16, 4), (1, 2, 3) => (4, 8, 12))
-        @test KA.mxu_config(b, Float16, Float32; factor) === KA.mxu_config(b, Float16, Float32; shape)
-        @test KA.mxu_config(b, Float32, Float32; factor) === KA.mxu_config(b, Float32, Float32; shape = (8, 8, 4) .* shape)
-    end
-    # a launch needs a configuration in software, or as `mxu_config` makes it for the active
-    # device: not an instruction itself, one the device lacks, or another than it would choose
-    for cfg in (cfg, KA.mxu_config(b, Float16, Float32; shape = (5, 3, 2)), KA.mxu_config(b, Float32, Float32))
-        @test KA.mxu_available(b, cfg)
-    end
-    @test !KA.mxu_available(b, part(4, 4, 4)())
-    for instruction in (part(16, 8, 16), part(8, 2, 4), KA.MXUConfig{4, 4, 4, Float16, Float32, 8, NewBackend})
-        @test !KA.mxu_available(b, instruction())
-        @test !KA.mxu_available(b, KA.MXUConfig{5, 3, 2, Float16, Float32, 8, instruction}())
-    end
-    @test_throws TypeError KA.mxu_config(b, Float16, Float32; shape = (4, 4))
-    # a `Bool` block couldn't accumulate: the sum of two is an `Int`
-    @test_throws ArgumentError KA.mxu_config(b, Float32, Bool)
-    @testset "invalid $invalid" for invalid in (
-            (; shape = (4, 0, 4)), (; factor = (2, 0)), (; factor = (1, 1, 1, 1)), (; factor = (2, 4), shape = (8, 16, 4)),
+    @test MXUOverloads.ordinary === MXUOverloads.mixed!
+    @test macroexpand(
+        @__MODULE__, :(
+            @kernel function qualified!(x)
+                MXUOverloads.mxu_muladd!(x)
+                :(KernelAbstractions.mxu_muladd!(x))
+            end
         )
-        @test_throws ArgumentError KA.mxu_config(b, Float16, Float32; invalid...)
-    end
+    ) isa Expr
+    @test_throws "declared with `@mxumem`" macroexpand(
+        @__MODULE__, :(
+            @kernel function missing!(C, A, B, work)
+                @uniform MXUOverloads.KA.mxu_muladd!(work, C, A, B)
+            end
+        )
+    )
 
-    # The MXU functions multiply in software, or in parts with those of an instruction,
-    # which a back-end has to implement.
-    arguments = (Matrix{Float16}, Int, Int)
-    @test hasmethod(KA.mxu_load_a, Tuple{typeof(cfg), Matrix{Float32}, Int, Int})
-    @test hasmethod(KA.mxu_load_a, Tuple{typeof(KA.mxu_config(b, Float16, Float32)), arguments...})
-    @test !hasmethod(KA.mxu_load_a, Tuple{part(4, 4, 4), arguments...})
+    b = CPU()
+    let
+        @kernel function local_workspace!(out)
+            work = @mxumem (Int32, Int32) (4, 3, 2)
+            i = @index(Global, Linear)
+            out[i] = KernelAbstractions.mxu_shape(work)[1]
+        end
+        @test KA.has_mxu_declarations(local_workspace!(b).f)
+    end
+    @test !KA.has_mxu_declarations(Testsuite.FixedGroups(Testsuite.launch_groupsize!(b).f, 3))
+    kernel = MXUOverloads.mixed!(b, 3)
+    @test KA.has_mxu_declarations(Testsuite.FixedGroups(kernel.f, 3))
+    out = zeros(Int32, 3)
+    chained = MXUOverloads.chained_defaults!(b, 32)
+    for (arguments, k) in (((), 3), ((Val(7),), 8), ((Val(7), Val(5)), 5))
+        chained(out, arguments...; ndrange = length(out))
+        synchronize(b)
+        @test out == fill(k, 3)
+    end
+    @test_throws ArgumentError kernel(out, Val(true); ndrange = 3)
+    kernel(out, Val(false); ndrange = 3)
+    synchronize(b)
+    @test out == fill(4, 3)
+    MXUOverloads.mixed!(b)(out; ndrange = 3)
+    synchronize(b)
+    @test out == [2, 3, 4]
+end
+
+@testset "workgroup MXU planning" begin
+    b = MXUBackend()
+    launch = KernelAbstractions.MXULaunch{Int32, 8}((), Val(16))
+    static, dynamic = MXUOverloads.mixed!(b, (3, 3)), MXUOverloads.mixed!(b)
+    @test KernelAbstractions.compiler_options(static, launch) == (; group = typeof(KernelAbstractions.StaticSize(16)), custom = true)
+    @test KernelAbstractions.compiler_options(dynamic, launch) == KernelAbstractions.compiler_options(dynamic)
+    plan(shape, factor = ()) = KernelAbstractions.mxu_workgroup_config(b, (Float16, Float32), shape, factor, 8)
+    piece(cfg) = KernelAbstractions.mxu_instruction(cfg)()
+    tile = KernelAbstractions.MXUConfig{16, 6, 4, Float16, Float32, 8}
+    @test KernelAbstractions.mxu_instruction(b, tile, Val(8), 1) === typeof(piece(plan((16, 6, 4))))
+    @test isnothing(KernelAbstractions.mxu_instruction(b, KernelAbstractions.MXUConfig{16, 6, 4, Float32, Float32, 8}, Val(8), 1))
+    X = Float16[11 12 13 14; 21 22 23 24; 31 32 33 34]
+    @test KernelAbstractions.mxu_load_a(TestRegisterMXU(), X, 1, 2) === Float16.((22, 23, 24, 0))
+    @test KernelAbstractions.mxu_load_b(TestRegisterMXU(), X, 2, 1) === Float16.((22, 32, 0, 0))
+    # The same two register words can hold four half-precision inputs or one double.
+    for values in (Float16.((1, 2, 3, 4)), (0.1,))
+        words = NTuple{2, UInt32}
+        layout = KernelAbstractions.MXURegisterLayout(eltype(values), words, e -> (e, 0))
+        @test KernelAbstractions.mxu_load_operand(layout, reshape(collect(values), :, 1), 1, 1) === reinterpret(words, values)
+    end
+    c = KernelAbstractions.mxu_load_c(TestRegisterMXU(), X, 3, 2)
+    @test c === (VecElement(32.0f0), VecElement(0.0f0))
+    out = zeros(Float32, 3, 2)
+    KernelAbstractions.mxu_store!(TestRegisterMXU(), out, 3, 2, c)
+    @test out == [0 0; 0 0; 0 32]
+    @test KernelAbstractions.mxu_shape(plan((16, 6, 4))) == (16, 6, 4)
+    @test KernelAbstractions.mxu_shape(piece(plan((16, 6, 4)))) == (8, 2, 4)
+    @test KernelAbstractions.mxu_shape(piece(plan((5, 3, 2)))) == (4, 4, 4)
+    @test KernelAbstractions.mxu_shape(piece(plan((16, 16, 16), (2, 3)))) == (8, 12, 4)
+    @test KernelAbstractions.mxu_shape(piece(plan((16, 16, 16), (typemax(Int), 1)))) == (16, 4, 4)
+    @test_throws ArgumentError plan((16, 16, 16), (0, 2))
+    @test_throws ArgumentError plan((16, 16, 16), (1, 2, 3, 4))
 end
 
 # a GPU back-end, whose kernel type depends on the function and argument types

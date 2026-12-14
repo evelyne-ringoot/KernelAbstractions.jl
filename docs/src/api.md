@@ -24,30 +24,23 @@
 
 ### [Tensor cores (MXUs)](@id api_mxu)
 
-See [Tensor cores](@ref mxu). Public, but not exported.
+Use a workspace to update matrix tiles chosen by the kernel. See [Tensor cores](@ref mxu).
 
 ```@docs
-KernelAbstractions.MXUConfig
-KernelAbstractions.mxu_config
-KernelAbstractions.mxu_shapes
+@mxumem
+KernelAbstractions.mxu_load_c
+KernelAbstractions.mxu_muladd
+KernelAbstractions.mxu_store!
+KernelAbstractions.mxu_muladd!
+```
+
+Import these workgroup-local queries from `KernelAbstractions` when needed.
+
+```@docs
 KernelAbstractions.mxu_shape
 KernelAbstractions.mxu_width
 KernelAbstractions.mxu_index
 KernelAbstractions.mxu_count
-KernelAbstractions.mxu_load_a
-KernelAbstractions.mxu_load_b
-KernelAbstractions.mxu_fill
-KernelAbstractions.mxu_muladd
-KernelAbstractions.mxu_store!
-```
-
-On top of these, for a kernel that doesn't handle itself that a workgroup isn't an MXU:
-
-```@docs
-KernelAbstractions.mxu_blocks
-KernelAbstractions.mxu_muladd!
-KernelAbstractions.mxu_copyto!
-KernelAbstractions.mxu_localmem
 ```
 
 ## Host language
@@ -152,6 +145,8 @@ KernelAbstractions.NDIteration.linear_index
 KernelAbstractions.LinearLaunch
 KernelAbstractions.NDLaunch
 KernelAbstractions.MXULaunch
+KernelAbstractions.SoftMXU
+KernelAbstractions.mxu_supports_software
 KernelAbstractions.mxu_get
 KernelAbstractions.mxu_set!
 KernelAbstractions.select_launch
