@@ -100,24 +100,26 @@ end
 ## SM100 tcgen05 whole-workgroup operations
 
 # A native schedule reserves N TMEM columns for C and stages Depth consecutive
-# K terms for all Threads in the physical workgroup. The caller owns the tile.
-struct SM100MMA{Depth, Threads} end
-const SM100Config{M, N, K, TA, TC, D, T} = MXUConfig{M, N, K, TA, TC, 32, SM100MMA{D, T}}
+# K terms. The caller owns the tile.
+struct SM100MMA{Depth} end
+const SM100Config{M, N, K, TA, TC, D} = MXUConfig{M, N, K, TA, TC, 32, SM100MMA{D}}
 const SM100Workspace{M, N, K, TA, TC} = KA.MXUWorkspace{<:SM100Config{M, N, K, TA, TC}}
 @inline KA.mxu_width(::SM100Workspace) = KI.get_local_size().x
 @inline KA.mxu_index(::SM100Workspace) = 1
 @inline KA.mxu_count(::SM100Workspace) = 1
-@inline geometry(::SM100Config{M, N, K, TA, TC, D, T}) where {M, N, K, TA, TC, D, T} = (M, N, D, T)
+@inline geometry(::SM100Config{M, N, K, TA, TC, D}) where {M, N, K, TA, TC, D} = (M, N, D)
 @inline shared_address(array) = UInt(pointer(array)) % UInt32
+# Side-effecting PTX that orders memory, with UInt32 register operands.
+macro ptx(asm, args...)
+    constraints, types = join([fill("r", length(args)); "~{memory}"], ","), fill(:UInt32, length(args))
+    return esc(:(@asmcall($asm, $constraints, true, Cvoid, Tuple{$(types...)}, $(args...))))
+end
 
-# The 64³ specialization leaves room for the caller's own shared operands.
-KA.mxu_instruction(::CUDABackend, ::Type{<:MXUConfig{64, 64, 64}}, ::Val{T}, ::Type{SM100MMA}) where {T} =
-    SM100MMA{16, 32 * cld(T, 32)}
-KA.mxu_instruction(b::CUDABackend, tile::Type{<:MXUConfig{64, 64}}, ::Val{T}, ::Type{SM100MMA}) where {T} =
-    T == 256 ? SM100MMA{128, 256} : KA.mxu_register_instruction(b, tile)
-for (columns, threads) in ((128, 256), (256, 256), (256, 384))
-    @eval KA.mxu_instruction(::CUDABackend, ::Type{<:MXUConfig{128, $columns}}, ::Val{$threads}, ::Type{SM100MMA}) =
-        SM100MMA{32, $threads}
+# The K terms staged per panel for a validated tile and workgroup size, or nothing.
+function sm100_depth(M, N, K, items)
+    (M, N, K) == (64, 64, 64) && return 16  # leaves room for the caller's shared operands
+    (M, N, items) == (64, 64, 256) && return 128
+    return (M, N, items) in ((128, 128, 256), (128, 256, 256), (128, 256, 384)) ? 32 : nothing
 end
 
 function supports_tcgen05()
@@ -126,34 +128,24 @@ function supports_tcgen05()
         CUDACore.compiler_config(dev).params.sm in (CUDACore.SMVersion("100a"), CUDACore.SMVersion("100f"))
 end
 
-# One work-item issues the instruction for the entire workgroup's accumulator.
-@inline tcgen05_f16(base, a, b, descriptor) = @asmcall(
-    "{ .reg .pred p; setp.eq.u32 p, 0, 0; tcgen05.mma.cta_group::1.kind::f16 [\$0],
-         \$1, \$2, \$3, {\$4,\$4,\$4,\$4}, p; }",
-    "r,l,l,r,r,~{memory}", true, Cvoid, Tuple{UInt32, UInt64, UInt64, UInt32, UInt32},
-    base, a, b, descriptor, UInt32(0)
-)
-
-# Each validated precision selects a multiply, its K step and A/B and C formats.
-for (TA, TC, multiply, kstep, abformat, cformat) in (
-        (Float16, Float32, tcgen05_f16, 16, 0, 1),
-    )
-    formats = (cformat << 4) | (abformat << 7) | (abformat << 10) | (1 << 15) # MN-major A
-    @eval begin
-        function KA.mxu_instruction(b::CUDABackend, tile::Type{<:MXUConfig{M, N, K, $TA, $TC}}, items::Val{T}, declarations::Integer) where {M, N, K, T}
-            if declarations == 1 && T >= 128 && supports_tcgen05()
-                return KA.mxu_instruction(b, tile, items, SM100MMA)
-            end
-            return KA.mxu_register_instruction(b, tile)
-        end
-        @inline function issue_mma!(::SM100Config{M, N, K, $TA, $TC, D}, base, a, b) where {M, N, K, D}
-            descriptor = UInt32($formats | ((N ÷ 8) << 17) | ((M ÷ 16) << 24))
-            for k in 0:$kstep:(D - 1)
-                $multiply(base, a + UInt64(k), b + UInt64(k * sizeof($TA) ÷ 16 * N), descriptor)
-            end
-            return
-        end
+# The validated precision, FP16 → FP32.
+function KA.mxu_instruction(b::CUDABackend, tile::Type{<:MXUConfig{M, N, K, Float16, Float32}}, ::Val{T}, declarations::Integer) where {M, N, K, T}
+    depth = declarations == 1 && T >= 128 && supports_tcgen05() ? sm100_depth(M, N, K, T) : nothing
+    return isnothing(depth) ? KA.mxu_register_instruction(b, tile) : SM100MMA{depth}
+end
+# One work-item issues the K16 multiplies for the entire workgroup's accumulator.
+@inline function issue_mma!(::SM100Config{M, N, K, Float16, Float32, D}, base, a, b) where {M, N, K, D}
+    # FP32 C, FP16 A and B, MN-major A, then the instruction's N and M.
+    descriptor = UInt32((1 << 4) | (0 << 7) | (0 << 10) | (1 << 15) | ((N ÷ 8) << 17) | ((M ÷ 16) << 24))
+    for k in 0:16:(D - 1)
+        @asmcall(
+            "{ .reg .pred p; setp.eq.u32 p, 0, 0; tcgen05.mma.cta_group::1.kind::f16 [\$0],
+                 \$1, \$2, \$3, {\$4,\$4,\$4,\$4}, p; }",
+            "r,l,l,r,r,~{memory}", true, Cvoid, Tuple{UInt32, UInt64, UInt64, UInt32, UInt32},
+            base, a + UInt64(k), b + UInt64(k * sizeof(Float16) ÷ 16 * N), descriptor, UInt32(0)
+        )
     end
+    return
 end
 
 # Shared words are arranged by element within a vector, source column, and source row vector.
@@ -182,23 +174,20 @@ end
 
 # @mxumem declares the workgroup's aligned A/B panels and completion state in shared memory.
 # The first warp reserves C in TMEM. At exit KA invalidates the barrier and releases those columns.
-@inline function KA.mxu_storage(cfg::SM100Config{M, N, K, TA}) where {M, N, K, TA}
-    _, _, depth, threads = geometry(cfg)
+@inline function KA.mxu_storage(cfg::SM100Config{M, N, K, TA}, ::Val{threads}) where {M, N, K, TA, threads}
+    _, _, depth = geometry(cfg)
     control = KI.localmemory(UInt32, Val((2,)))  # TMEM base and barrier phase
     barrier = KI.localmemory(UInt64, Val((1,)))
     a = SM100Panel{M, depth, threads}(KI.localmemory(UInt128, Val(M * depth * sizeof(TA) ÷ 16)), TA, 8, depth)
     b = SM100Panel{depth, N, threads}(KI.localmemory(UInt128, Val(N * depth * sizeof(TA) ÷ 16)), TA, N, 8)
     thread = KI.get_local_id().x
     if thread <= 32
-        @asmcall(
-            "tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [\$0], \$1;
-                     tcgen05.relinquish_alloc_permit.cta_group::1.sync.aligned;",
-            "r,r,~{memory}", true, Cvoid, Tuple{UInt32, UInt32}, shared_address(control), UInt32(N)
-        )
+        @ptx("tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [\$0], \$1;
+                     tcgen05.relinquish_alloc_permit.cta_group::1.sync.aligned;", shared_address(control), UInt32(N))
     end
     if thread == 1
         @inbounds control[2] = 0
-        @asmcall("mbarrier.init.shared::cta.b64 [\$0], 1;", "r,~{memory}", true, Cvoid, Tuple{UInt32}, shared_address(barrier))
+        @ptx("mbarrier.init.shared::cta.b64 [\$0], 1;", shared_address(barrier))
     end
     KI.barrier()
     return (; control, barrier, a, b)
@@ -207,14 +196,11 @@ end
     KI.barrier()
     thread = KI.get_local_id().x
     if thread == 1
-        @asmcall("mbarrier.inval.shared::cta.b64 [\$0];", "r,~{memory}", true, Cvoid, Tuple{UInt32}, shared_address(work.storage.barrier))
+        @ptx("mbarrier.inval.shared::cta.b64 [\$0];", shared_address(work.storage.barrier))
     end
     if thread <= 32
         base = @inbounds work.storage.control[1]
-        @asmcall(
-            "tcgen05.dealloc.cta_group::1.sync.aligned.b32 \$0, \$1;", "r,r,~{memory}",
-            true, Cvoid, Tuple{UInt32, UInt32}, base, UInt32(N)
-        )
+        @ptx("tcgen05.dealloc.cta_group::1.sync.aligned.b32 \$0, \$1;", base, UInt32(N))
     end
     return nothing
 end
@@ -227,7 +213,7 @@ for (rows, form) in ((64, "16x128b.x8"), (128, "32x32b.x16"))
     load, store = "llvm.nvvm.tcgen05.ld.$form", "llvm.nvvm.tcgen05.st.$form"
     @eval @inline function tmem_load(address, ::SM100Config{$rows})
         words = @typed_ccall($load, llvmcall, TMEMWords, (TMEMPointer, Bool), address, Val(false))
-        @asmcall("tcgen05.wait::ld.sync.aligned;", "~{memory}", true)
+        @ptx("tcgen05.wait::ld.sync.aligned;")
         return words
     end
     @eval @inline tmem_store(address, words, ::SM100Config{$rows}) =
@@ -241,13 +227,13 @@ end
     (16band + lane ÷ 4 + 1 + 8 * (q % 2), col + lane % 4 + 4 * (q ÷ 2))
 @inline tmem_position(::SM100Config{128}, band, lane, col, q) = (32band + lane + 1, col + q)
 # Four participating warps cover 128 lanes × 16 words per transaction.
-@inline function c_chunks(cfg::SM100Config{M, N}, base) where {M, N}
+@inline function c_chunks(work::KA.MXUWorkspace{<:SM100Config{M, N}, S, Threads}, base) where {M, N, S, Threads}
     warp, lane = warp_indices()
     unit, band = divrem(warp, 4)
-    units, span = last(geometry(cfg)) ÷ 128, 128 * 16 ÷ M
+    units, span = Threads ÷ 128, 128 * 16 ÷ M
     columns = (unit * span + 1):(units * span):N
     address(col) = reinterpret(TMEMPointer, UInt(base + (UInt32(band) << 21) + UInt32(col - 1)))
-    chunks = ((address(col), q -> tmem_position(cfg, band, lane, col, q)) for col in columns)
+    chunks = ((address(col), q -> tmem_position(work.cfg, band, lane, col, q)) for col in columns)
     return unit < units, chunks
 end
 @inline function full_c(C, ::SM100Config{M, N, K, TA, TC}) where {M, N, K, TA, TC}
@@ -293,17 +279,17 @@ end
 
 # This whole-workgroup owner performs each phase of KA's common output loop.
 # Every work-item loads the same operand pair and observes each panel barrier.
-@inline KA.mxu_operation(work::SM100Workspace) = (work, Base.front(geometry(work.cfg)))
+@inline KA.mxu_operation(work::SM100Workspace) = (work, geometry(work.cfg))
 @inline function mxu_load_c(work::SM100Workspace{M, N, K, TA, TC}, C, i, j) where {M, N, K, TA, TC}
     base, phase = @inbounds work.storage.control[1], work.storage.control[2]
     full = full_c(C, work.cfg)
-    active, chunks = c_chunks(work.cfg, base)
+    active, chunks = c_chunks(work, base)
     if active  # surplus warps still stage operands and participate in workgroup barriers
         for (address, position) in chunks
             values = mxu_load_values(position, TC, C, Val(16), full)
             tmem_store(address, reinterpret(TMEMWords, values), work.cfg)
         end
-        @asmcall("tcgen05.wait::st.sync.aligned; tcgen05.fence::before_thread_sync;", "~{memory}", true)
+        @ptx("tcgen05.wait::st.sync.aligned; tcgen05.fence::before_thread_sync;")
     end
     return (; base, phase)
 end
@@ -312,11 +298,11 @@ end
 @inline function mxu_muladd(work::SM100Workspace, a::SM100Panel, b::SM100Panel, c::NamedTuple)
     CG.pipeline_commit()
     CG.pipeline_wait_prior(Val(0))
-    @asmcall("fence.proxy.async.shared::cta;", "~{memory}", true)
+    @ptx("fence.proxy.async.shared::cta;")
     KI.barrier()
     if KI.get_local_id().x == 1
         barrier = pointer(work.storage.barrier)
-        @asmcall("tcgen05.fence::after_thread_sync;", "~{memory}", true)
+        @ptx("tcgen05.fence::after_thread_sync;")
         issue_mma!(work.cfg, c.base, a.descriptor, b.descriptor)
         @typed_ccall("llvm.nvvm.tcgen05.commit.shared.cg1", llvmcall, Cvoid, (SharedBarrier,), barrier)
         while !@typed_ccall(
@@ -332,15 +318,15 @@ end
     if KI.get_local_id().x == 1
         @inbounds work.storage.control[2] = acc.phase
     end
-    active, chunks = c_chunks(work.cfg, acc.base)
+    active, chunks = c_chunks(work, acc.base)
     active || return nothing
     full = full_c(C, work.cfg)
-    @asmcall("tcgen05.fence::after_thread_sync;", "~{memory}", true)
+    @ptx("tcgen05.fence::after_thread_sync;")
     for (address, position) in chunks
         values = reinterpret(NTuple{16, TC}, tmem_load(address, work.cfg))
         mxu_store_c_values!(position, C, values, full)
     end
-    @asmcall("tcgen05.fence::before_thread_sync;", "~{memory}", true)
+    @ptx("tcgen05.fence::before_thread_sync;")
     return nothing
 end
 

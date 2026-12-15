@@ -1,6 +1,6 @@
 # Workgroup matrix multiply-accumulate
 
-Draft proposal to integrate tensorcores/matrix-multiply-units, so-called MXUs into KA. Summary: abstract the idea that a matmul is happening within a workgroup through a number of warps in sync of a user-selected number of tiles. Padding of tiles and threads is integrated. All matmul-like units, including the CPU AMX and similar, can fit into that structure, provided the hardware-plugins exist (CPU AMX still needs one), demonstrated through integration of several generations of NVIDIA architecture. Library source grows 10.7% by line count. The fastest precompile took 1.28 s longer than `main`. Five existing kernels generated identical optimized device LLVM.
+Draft proposal to integrate tensorcores/matrix-multiply-units, so-called MXUs into KA. Summary: abstract the idea that a matmul is happening within a workgroup through a number of warps in sync of a user-selected number of tiles. Padding of tiles and threads is integrated. All matmul-like units, including the CPU AMX and similar, can fit into that structure, provided the hardware-plugins exist (CPU AMX still needs one), demonstrated through integration of several generations of NVIDIA architecture. Library source grows 11.6% by line count. The fastest precompile took 1.28 s longer than `main`. Five existing kernels generated identical optimized device LLVM.
 
 This is a first proposal draft tested on RTX PRO 6000 Blackwell Server Edition, B200 and Intel Max 1550 (RTX 4060 and H100 testing is pending), but the performance is still underwhelming so work in progress. Also there is probably some more abstractions that can be added at the lowest level in the CUDACoreExt, still reviewing. Discussion, comments, ideas, contributions welcome. A lot of the performance relies on writing the kernel in a parametric way, where parameters (tiles) are then optimized by hardware: users can write generic code, and then without hardware-specific knowledge beyond what a tensorcore is, run a parameter search.
 
@@ -9,7 +9,7 @@ This is a first proposal draft tested on RTX PRO 6000 Blackwell Server Edition, 
 
 A kernel can compute `C += A * B` in workgroup-local memory and consume C before global store.
 Host GEMM cannot access that live tile. For standalone 4096² GEMM, the same portable kernel is
-16.7× faster than previous KA on RTX PRO and 33.5× on B200, reaching 31% and 30% of cuBLAS
+16.7× faster than previous KA on RTX PRO and 34.6× on B200, reaching 31% and 28% of cuBLAS
 throughput respectively. On one stack of an Intel Max 1550 it is 24.7× faster than previous KA
 and 1.84× faster than oneMKL's FP32 GEMM, launched with `tile=(128,128), factor=(4,2)`. [Shared C example](examples/tensor_matmul_shared.jl) · [Measurements](#performance-results)
 
@@ -95,9 +95,9 @@ on Ampere through Hopper. AMD supports RDNA3 WMMA and MI200/MI300 MFMA.
 ### Testing
 
 Julia 1.13.3 passed the package suite (2,956 CPU back-end checks) and docs/doctests.
-The resident API passed 127 workgroup checks on PoCL and 131 on Max 1550, covering seeded edges,
-all eight memory placements and aligned views inside NaN-filled parents. RTX PRO passed 196 and
-B200 247 before those three view checks and the whole-block reads were added, so both need a rerun.
+The resident API passed 127 workgroup checks on PoCL, 131 on Max 1550 and 250 on B200, covering seeded
+edges, all eight memory placements and aligned views inside NaN-filled parents. RTX PRO passed 196
+before those three view checks and the whole-block reads were added, so it needs a rerun.
 [H100 handoff](brief_h100.md) · [B200 handoff](brief_b200.md) Per-element counters confirmed one
 C read and one write across 16 caller-selected B200 panels, and zero accesses for empty K
 in the optimized kernel. On Max 1550 the driver's assembly shows `dpas.8x8` in the public kernel,
@@ -119,13 +119,13 @@ passed all 1,280 cases on RTX PRO with `ptxas` 13.5.37.
 | Package precompilation | 36.067 s | 37.342 s | +3.54% |
 | Package import | 0.852 s | 0.860 s | +0.92% |
 | First ordinary kernel launch | 0.432 s | 0.496 s | +15.03% |
-| Library source lines | 10,735 | 11,998 | +11.77% |
-| Library source size | 404.9 KiB | 465.8 KiB | +15.04% |
+| Library source lines | 10,735 | 11,984 | +11.63% |
+| Library source size | 404.9 KiB | 465.1 KiB | +14.88% |
 | Whole package tree, uncompressed | 0.903 MiB (924.7 KiB) | 1.043 MiB (1,068.5 KiB) | +15.54% |
 | KA precompile cache on CPU (`.ji` + `.so`) | 20.55 MiB | 21.18 MiB | +3.07% |
 
 Source counts include comments and blank lines in `src/`, `ext/` and `lib/KernelInterface/src/`.
-Of 1,263 net new lines, 805 are in core and 458 in backend extensions (347 CUDA, 63 AMD, 48 Intel).
+Of 1,249 net new lines, 805 are in core and 444 in backend extensions (333 CUDA, 63 AMD, 48 Intel).
 The timing, cache and whole-tree rows predate the Intel extension and the whole-block reads.
 With both, on a Stampede3 Skylake node, the fastest of three fresh processes precompiled KA in
 24.28 s against 23.78 s on `main` (+2.1%) with a 21.61 MiB cache against 20.86 MiB (+3.6%).
@@ -205,7 +205,7 @@ therefore specializes the transfers, as B200 does, where a register adapter desc
 | Hook | Metal |
 | --- | --- |
 | `mxu_shapes` | `((8, 8, 8),)` for Float32→Float32 when the device, a 32-lane SIMD group and the installed Metal.jl provide it. Otherwise `()`. |
-| `mxu_storage` | One 8×8 scratch tile per SIMD group in threadgroup memory, 256 bytes each. Metal needs its size at compile time, which the static workgroup size of an `@mxumem` kernel gives. |
+| `mxu_storage` | One 8×8 scratch tile per SIMD group in threadgroup memory, 256 bytes each. Metal needs its size at compile time: `mxu_storage(cfg, Val(items))` receives the static workgroup size. |
 | Loading A and B | `simdgroup_load` from the `MtlDeviceArray` when the whole tile lies inside dense memory of the same element type. Core already makes this choice once per K loop. A clipped, strided or converted tile is first copied to scratch with KA's zero-filling reads. |
 | `mxu_load_c`, `mxu_store!` | `simdgroup_load` and `simdgroup_store`, through scratch at an edge so that only valid elements of C are written. |
 | `mxu_muladd` | `muladd(a, b, c)`. |
@@ -236,7 +236,9 @@ the final store changed to `+=`. cuBLAS uses `CUBLAS_COMPUTE_32F` and α=β=1.
 [Tensor kernel](examples/tensor_matmul_optimized.jl) ·
 [Previous KA kernel](examples/performant_matmul.jl)
 
-Both GPUs used Julia 1.13.3, CUDACore 6.5.1, driver 620.70.06, `ptxas` 13.5.37 and cuBLAS 13.8.0.
+RTX PRO used Julia 1.13.3, CUDACore 6.5.1, driver 620.70.06, `ptxas` 13.5.37 and cuBLAS 13.8.0.
+B200 used Julia 1.13.3, CUDACore 6.6.0, the same driver, `ptxas` 13.5.79 and cuBLAS 13.11.0, and is
+the faster of two runs of the benchmark on one GPU (2026-12-14, `2688230` with the B200 reductions).
 Compilation targeted `sm_120a` on RTX PRO 6000 Server Edition and `sm_100a` on B200.
 Run `julia --project=/path/to/cuda-env examples/tensor_matmul_benchmark.jl dense` on either GPU.
 The environment needs this KA checkout, CUDACore and cuBLAS.
@@ -249,18 +251,18 @@ The environment needs this KA checkout, CUDACore and cuBLAS.
 | RTX PRO 6000 Server | 1031×1031 | 40.8 | 411.0 | 62.4 |
 | RTX PRO 6000 Server | 2048×2048 | 79.0 | 2,898.6 | 377.6 |
 | RTX PRO 6000 Server | 4096×4096 | 422.9 | 22,645.0 | 1,352.7 |
-| B200 | 512×512 | 20.9 | 59.4 | 25.9 |
-| B200 | 1024×1024 | 24.2 | 349.5 | 43.6 |
-| B200 | 1031×1031 | 48.1 | 367.7 | 114.4 |
-| B200 | 2048×2048 | 45.1 | 2,539.6 | 225.5 |
-| B200 | 4096×4096 | 177.7 | 19,720.1 | 588.6 |
+| B200 | 512×512 | 19.1 | 52.8 | 24.2 |
+| B200 | 1024×1024 | 21.5 | 335.1 | 42.7 |
+| B200 | 1031×1031 | 45.0 | 351.3 | 110.1 |
+| B200 | 2048×2048 | 35.8 | 2,501.7 | 210.8 |
+| B200 | 4096×4096 | 157.7 | 19,633.7 | 567.1 |
 
 Max 1550 used Julia 1.13.3, oneAPI.jl 2.11.0, GPUCompiler 2.29.0, oneMKL 2026.1.0 and Intel
 compute runtime 25.18.33578 with IGC 2.11.37. One Level Zero device is one of the card's two stacks:
 64 Xe-cores with 512 XMX engines. oneMKL has no FP16 GEMM, so the vendor column multiplies the same values in FP32.
 The procedure is the one above with `oneArray` inputs. The repository's `dense` mode calls
 cuBLAS and does not cover oneAPI yet. The Max 1550 results are from revision `e9fd396`. The RTX PRO
-and B200 results predate the whole-block reads.
+results predate the whole-block reads.
 
 **Max 1550 launch parameters.** The reported result needs these keywords of the unchanged example:
 
@@ -293,7 +295,7 @@ scalar FP32 fused multiply-adds. KA tensor cores and cuBLAS use dense FP16 with 
 | GPU | FP32 peak | Dense FP16 tensor peak | Previous KA (% FP32 peak) | KA tensor cores (% tensor peak) | cuBLAS (% tensor peak) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | RTX PRO 6000 Server | 120 | 467.8 | 6.07 (5.1%) | 101.61 (21.7%) | 325.02 (69.5%) |
-| B200 | 75 | 2,250 | 6.97 (9.3%) | 233.52 (10.4%) | 773.45 (34.4%) |
+| B200 | 75 | 2,250 | 7.00 (9.3%) | 242.36 (10.8%) | 871.48 (38.7%) |
 | Max 1550, one stack | 26.2 | 419.4 | 1.88 (7.2%) | 46.54 (11.1%) | no FP16 GEMM |
 | H100 | 67 | 989.5 | pending | pending | pending |
 

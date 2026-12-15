@@ -161,7 +161,7 @@ A whole-workgroup instruction uses the same K loop. On B200 every warp participa
 | Hook | B200 implementation |
 | --- | --- |
 | `mxu_instruction(backend, tile, items, declarations)` | Selects an instruction for the precision, tile dimensions, workgroup size and workspace count. |
-| `mxu_storage(cfg)`, `mxu_release(work)` | Reserve shared A/B panels and tensor memory for C at entry, then release the workspace at exit. |
+| `mxu_storage(cfg, Val(items))`, `mxu_release(work)` | Reserve shared A/B panels and tensor memory for C at entry, then release the workspace at exit. |
 | `mxu_operation(work)`, `mxu_width`, `mxu_index`, `mxu_count` | Give KA the operation and its `(rows, columns, K_step)`. The whole workgroup owns one output piece. |
 | `mxu_operand(work, side)` | Describes the A or B panel and its shared matrix. The matrix's indexing defines the layout for KA's bounded cooperative copy. |
 | `mxu_load_c(work, C, i, j)`, `mxu_store!(work, C, i, j, acc)` | Transfer C between the caller's view and tensor memory. The accumulator carries its address and completion phase. |

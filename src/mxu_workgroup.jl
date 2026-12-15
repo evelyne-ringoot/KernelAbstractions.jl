@@ -33,9 +33,9 @@ end
 # reductions or scans. Padding is safe only if those collectives can index every lane.
 struct MXUDeclarations end
 
-# @mxumem calls this once per workgroup at entry. Register fragments live in lane values.
-# Backends that need explicit storage return it here and release it at workgroup exit.
-mxu_storage(::MXUConfig) = nothing
+# @mxumem calls this once per workgroup at entry with the physical size. Register fragments
+# live in lane values. Backends that need storage return it here and release it at exit.
+mxu_storage(::MXUConfig, workitems) = nothing
 
 struct MXUWorkspace{Config, Storage, Items}
     cfg::Config
@@ -43,7 +43,7 @@ struct MXUWorkspace{Config, Storage, Items}
     workitems::Val{Items}
 end
 MXUWorkspace(cfg, storage) = MXUWorkspace(cfg, storage, Val(mxu_width(cfg)))
-@inline mxu_workspace(cfg, workitems) = MXUWorkspace(cfg, mxu_storage(cfg), workitems)
+@inline mxu_workspace(cfg, workitems) = MXUWorkspace(cfg, mxu_storage(cfg, workitems), workitems)
 @inline mxu_release(::MXUWorkspace) = nothing
 
 function mxu_workgroup_config(backend, types, shape, factor, items, declarations = 1)
