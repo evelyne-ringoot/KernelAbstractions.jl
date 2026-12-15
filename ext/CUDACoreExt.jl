@@ -4,8 +4,8 @@ module CUDACoreExt
 # SM100 workspace shared by all work-items.
 
 import KernelAbstractions as KA
-import KernelAbstractions: MXUConfig, MXURegisterLayout, mxu_shapes, mxu_operand, mxu_load_operand, mxu_load_c, mxu_muladd,
-    mxu_store!, mxu_software_type, mxu_accumulator_position, mxu_load_values, mxu_store_c_values!
+import KernelAbstractions: MXUConfig, MXURegisterLayout, MXUVec, mxu_shapes, mxu_operand, mxu_load_operand, mxu_load_c, mxu_muladd,
+    mxu_store!, mxu_software_type, mxu_load_values, mxu_store_c_values!
 import KernelInterface as KI
 import CUDACore
 using LLVM.Interop: @typed_ccall
@@ -13,36 +13,29 @@ using CUDACore: @asmcall, CUDABackend, BFloat16, AS, CuDeviceArray, CuDeviceMatr
 
 mxu_software_type(::CUDABackend, ::Type{BFloat16}) = true
 
-# KA launches MXU workgroups linearly. Both paths number warps and their lanes from zero.
-@inline warp_indices() = divrem(KI.get_local_id(Int32).x - 1, 32)
-
 ## mma.sync warp register fragments
 
 # A warp owns one output fragment. Its lanes load and store their assigned matrix elements.
 const MXU{M, K, TA, TC} = MXUConfig{M, 8, K, TA, TC, 32, CUDABackend}
 
-# The 0-based (row, column) of element `e` of the calling thread in a block of `A` with `M`
-# rows; a thread holds `p` consecutive elements of a row. `B`: the same for 8 rows,
+# The 0-based (row, column) of element `e` of a lane in a block of `A` with `M`
+# rows; a lane holds `p` consecutive elements of a row. `B`: the same for 8 rows,
 # transposed. `C`: the same with `p = 2`.
-@inline function warp_position(e, p, M)
-    _, lane = warp_indices()
+@inline function warp_position(lane, e, p, M)
     # For four m8n8k4 tiles, bits 2–3 of the lane select the tile and bits 0–1 and 4 its row.
     M == 32 && return lane % 4 + lane ÷ 16 * 4 + lane ÷ 4 % 4 * 8, e
     return lane ÷ 4 + 8 * (e ÷ p % (M ÷ 8)), p * (lane % 4) + e % p + 4p * (e ÷ (p * M ÷ 8))
 end
 
-# CUDA's half-precision vector register holds two adjacent scalar half-words.
-const Vec2 = NTuple{2, VecElement{Float16}}
-
 # B uses the instruction's transposed coordinates and eight output columns.
-@inline function warp_b_position(e, per, rows)
-    row, k = warp_position(e, per, rows)
+@inline function warp_b_position(lane, e, per, rows)
+    row, k = warp_position(lane, e, per, rows)
     return k, row % 8
 end
 
-# The same coordinates seed C and store its result through KA's bounded fragment operations.
-@inline function mxu_accumulator_position(::MXU{M, K, TA, TC}, e) where {M, K, TA, TC}
-    row, col = warp_position(e, 2, M)
+# C holds two consecutive elements of a row.
+@inline function warp_c_position(lane, e, M, TC)
+    row, col = warp_position(lane, e, 2, M)
     # Volta exchanges bit 1 of the row and column of Float32 accumulators.
     swap = M == 32 && TC === Float32 ? (row ⊻ col) & 2 : 0
     return row ⊻ swap, col ⊻ swap
@@ -66,8 +59,8 @@ end
 const HALF = ((16, 8, 16) => v"8.0", (16, 8, 8) => v"7.5", (32, 8, 4) => v"7.0")
 const BYTES = ((16, 8, 32) => v"8.0", (16, 8, 16) => v"8.0", (8, 8, 16) => v"7.5")
 for (TA, TC, name, RA, RC, shapes) in (
-        (Float16, Float32, "f32.f32", Vec2, Float32, HALF),
-        (Float16, Float16, "f16.f16", Vec2, Vec2, HALF),
+        (Float16, Float32, "f32.f32", MXUVec{2, Float16}, Float32, HALF),
+        (Float16, Float16, "f16.f16", MXUVec{2, Float16}, MXUVec{2, Float16}, HALF),
         (BFloat16, Float32, "bf16", Int32, Float32, ((16, 8, 16) => v"8.0", (16, 8, 8) => v"8.0")),
         (Float64, Float64, "f64", Float64, Float64, ((8, 8, 4) => v"8.0",)),
         (Int8, Int32, "s8", Int32, Int32, BYTES),
@@ -85,12 +78,14 @@ for (TA, TC, name, RA, RC, shapes) in (
         cfg = MXU{M, K, TA, TC}
         multiply = Val(Symbol("llvm.nvvm.mma.m$(m)n$(N)k$K.row.col.$name"))
         @eval begin
-            @inline KA.mxu_accumulator_type(::$cfg) = NTuple{$nc, $RC}
-            @inline mxu_operand(::$cfg, ::Val{:a}) = MXURegisterLayout(
-                $TA, NTuple{$na, $RA}, e -> warp_position(e, $pa, $M)
+            @inline mxu_operand(::$cfg, ::Val{:a}, lane) = MXURegisterLayout(
+                $TA, NTuple{$na, $RA}, e -> warp_position(lane, e, $pa, $M)
             )
-            @inline mxu_operand(::$cfg, ::Val{:b}) = MXURegisterLayout(
-                $TA, NTuple{$nb, $RA}, e -> warp_b_position(e, $pa, $(8M ÷ m))
+            @inline mxu_operand(::$cfg, ::Val{:b}, lane) = MXURegisterLayout(
+                $TA, NTuple{$nb, $RA}, e -> warp_b_position(lane, e, $pa, $(8M ÷ m))
+            )
+            @inline mxu_operand(::$cfg, ::Val{:c}, lane) = MXURegisterLayout(
+                $TC, NTuple{$nc, $RC}, e -> warp_c_position(lane, e, $M, $TC)
             )
             @inline mxu_muladd(::$cfg, a, b, c) = warp_mma($multiply, typeof(c), a..., b..., c...)
         end
@@ -228,7 +223,7 @@ end
 @inline tmem_position(::SM100Config{128}, band, lane, col, q) = (32band + lane + 1, col + q)
 # Four participating warps cover 128 lanes × 16 words per transaction.
 @inline function c_chunks(work::KA.MXUWorkspace{<:SM100Config{M, N}, S, Threads}, base) where {M, N, S, Threads}
-    warp, lane = warp_indices()
+    warp, lane = divrem(KI.get_local_id(Int32).x - 1, 32)
     unit, band = divrem(warp, 4)
     units, span = Threads ÷ 128, 128 * 16 ÷ M
     columns = (unit * span + 1):(units * span):N

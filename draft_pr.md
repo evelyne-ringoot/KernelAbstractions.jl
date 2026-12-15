@@ -1,6 +1,6 @@
 # Workgroup matrix multiply-accumulate
 
-Draft proposal to integrate tensorcores/matrix-multiply-units, so-called MXUs into KA. Summary: abstract the idea that a matmul is happening within a workgroup through a number of warps in sync of a user-selected number of tiles. Padding of tiles and threads is integrated. All matmul-like units, including the CPU AMX and similar, can fit into that structure, provided the hardware-plugins exist (CPU AMX still needs one), demonstrated through integration of several generations of NVIDIA architecture. Library source grows 11.6% by line count. The fastest precompile took 1.28 s longer than `main`. Five existing kernels generated identical optimized device LLVM.
+Draft proposal to integrate tensorcores/matrix-multiply-units, so-called MXUs into KA. Summary: abstract the idea that a matmul is happening within a workgroup through a number of warps in sync of a user-selected number of tiles. Padding of tiles and threads is integrated. All matmul-like units, including the CPU AMX and similar, can fit into that structure, provided the hardware-plugins exist (CPU AMX still needs one), demonstrated through integration of several generations of NVIDIA architecture. Library source grows 11.5% by line count. The fastest precompile took 1.28 s longer than `main`. Five existing kernels generated identical optimized device LLVM.
 
 This is a first proposal draft tested on RTX PRO 6000 Blackwell Server Edition, B200 and Intel Max 1550 (RTX 4060 and H100 testing is pending), but the performance is still underwhelming so work in progress. Also there is probably some more abstractions that can be added at the lowest level in the CUDACoreExt, still reviewing. Discussion, comments, ideas, contributions welcome. A lot of the performance relies on writing the kernel in a parametric way, where parameters (tiles) are then optimized by hardware: users can write generic code, and then without hardware-specific knowledge beyond what a tensorcore is, run a parameter search.
 
@@ -95,9 +95,10 @@ on Ampere through Hopper. AMD supports RDNA3 WMMA and MI200/MI300 MFMA.
 ### Testing
 
 Julia 1.13.3 passed the package suite (2,956 CPU back-end checks) and docs/doctests.
-The resident API passed 127 workgroup checks on PoCL, 131 on Max 1550 and 250 on B200, covering seeded
+The resident API passed 127 workgroup checks on PoCL, 131 on Max 1550 and 289 on B200, covering seeded
 edges, all eight memory placements and aligned views inside NaN-filled parents. RTX PRO passed 196
-before those three view checks and the whole-block reads were added, so it needs a rerun.
+before those three view checks and the whole-block reads were added, so it needs a rerun. The Max 1550
+run predates the three-method adapter interface. [Intel handoff](brief_intel.md) ·
 [H100 handoff](brief_h100.md) Per-element counters confirmed one
 C read and one write across 16 caller-selected B200 panels, and zero accesses for empty K
 in the optimized kernel. On Max 1550 the driver's assembly shows `dpas.8x8` in the public kernel,
@@ -119,13 +120,13 @@ passed all 1,280 cases on RTX PRO with `ptxas` 13.5.37.
 | Package precompilation | 36.067 s | 37.342 s | +3.54% |
 | Package import | 0.852 s | 0.860 s | +0.92% |
 | First ordinary kernel launch | 0.432 s | 0.496 s | +15.03% |
-| Library source lines | 10,735 | 11,984 | +11.63% |
-| Library source size | 404.9 KiB | 465.1 KiB | +14.88% |
+| Library source lines | 10,735 | 11,973 | +11.53% |
+| Library source size | 404.9 KiB | 464.7 KiB | +14.77% |
 | Whole package tree, uncompressed | 0.903 MiB (924.7 KiB) | 1.043 MiB (1,068.5 KiB) | +15.54% |
 | KA precompile cache on CPU (`.ji` + `.so`) | 20.55 MiB | 21.18 MiB | +3.07% |
 
 Source counts include comments and blank lines in `src/`, `ext/` and `lib/KernelInterface/src/`.
-Of 1,249 net new lines, 805 are in core and 444 in backend extensions (333 CUDA, 63 AMD, 48 Intel).
+Of 1,238 net new lines, 802 are in core and 436 in backend extensions (328 CUDA, 61 AMD, 47 Intel).
 The timing, cache and whole-tree rows predate the Intel extension and the whole-block reads.
 With both, on a Stampede3 Skylake node, the fastest of three fresh processes precompiled KA in
 24.28 s against 23.78 s on `main` (+2.1%) with a 21.61 MiB cache against 20.86 MiB (+3.6%).

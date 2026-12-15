@@ -1919,9 +1919,9 @@ KernelAbstractions.KernelInterface.supports_subgroups(::MXUBackend) = true
 KernelAbstractions.KernelInterface.sub_group_size(::MXUBackend) = 8
 KernelAbstractions.mxu_shapes(::MXUBackend, ::Type{Float16}, ::Type{Float32}) = ((4, 4, 4), (8, 2, 4))
 const TestRegisterMXU = KernelAbstractions.MXUConfig{4, 4, 4, Float16, Float32, 8, MXUBackend}
-KernelAbstractions.mxu_operand(::TestRegisterMXU) = KernelAbstractions.MXURegisterLayout(Float16, NTuple{4, Float16}, k -> (1, k))
-KernelAbstractions.mxu_accumulator_type(::TestRegisterMXU) = NTuple{2, VecElement{Float32}}
-KernelAbstractions.mxu_accumulator_position(::TestRegisterMXU, e) = (e, 0)
+KernelAbstractions.mxu_lane(::TestRegisterMXU) = 1
+KernelAbstractions.mxu_operand(::TestRegisterMXU, ::Val{:a}, lane) = KernelAbstractions.MXURegisterLayout(Float16, NTuple{4, Float16}, k -> (lane, k))
+KernelAbstractions.mxu_operand(::TestRegisterMXU, ::Val{:c}, lane) = KernelAbstractions.MXURegisterLayout(Float32, KernelAbstractions.MXUVec{2, Float32}, e -> (e, 0))
 KernelAbstractions.compiler_options(obj::KernelAbstractions.Kernel{MXUBackend}) =
     (; group = KernelAbstractions.workgroupsize(obj), custom = true)
 

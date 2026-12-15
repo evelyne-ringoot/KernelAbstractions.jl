@@ -475,6 +475,24 @@ function workgroup_mxu_tests(backend, AT)
         @test_throws ArgumentError plan((Int32, Int32), (3, 2))
     end
 
+    @testset "lane layouts cover $TA → $TC tiles of $shape" for (TA, TC) in (
+                (Float16, Float32), (Float16, Float16), (Float32, Float32), (Float64, Float64), (Int8, Int32), (UInt8, Int32),
+            ), shape in KernelAbstractions.mxu_shapes(b, TA, TC)
+        M, N, K = shape
+        cfg = KernelAbstractions.MXUConfig{M, N, K, TA, TC, subgroup, typeof(b)}()
+        a, b_, c = map((Val(:a), Val(:b), Val(:c))) do side
+            [
+                layout.position(e) for layout in (KernelAbstractions.mxu_operand(cfg, side, Int32(lane)) for lane in 0:(subgroup - 1))
+                    for e in 0:(sizeof(layout.registers) ÷ sizeof(layout.type) - 1)
+            ]
+        end
+        tile(rows, cols) = Set((i, j) for i in 0:(rows - 1), j in 0:(cols - 1))
+        @test Set(a) == tile(M, K)
+        @test Set(b_) == tile(K, N)
+        # exactly one lane stores each element of C
+        @test Set(c) == tile(M, N) && length(c) == M * N
+    end
+
     @testset "input and accumulator precisions" begin
         x = 1.0f0 + 2.0f0^(-16)
         C = AT(zeros(Float32, 1, 1))

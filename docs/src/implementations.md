@@ -121,25 +121,27 @@ precision, shape and workgroup geometry. The default selects a register instruct
 MMA. Returning `nothing` selects software when the precision supports it.
 
 An existing KA backend inherits software execution for supported scalar types.
-To add a native register instruction, supply five methods. Device methods
+To add a native register instruction, supply three kinds of method. Device methods
 dispatch on `cfg::MXUConfig{M,N,K,TA,TC,Width,Backend}`.
 
 | Method | What the backend supplies |
 | --- | --- |
 | `mxu_shapes(backend, TA, TC)` | Supported native `(M,N,K)` shapes in preference order, or `()`. |
-| `mxu_operand(cfg)` | An `MXURegisterLayout(TA, R, position)` giving the lane's native register type `R` and the matrix coordinates of its elements. |
-| `mxu_accumulator_position(cfg, e)` | Zero-based row and column of the lane's C element `e`. |
-| `mxu_accumulator_type(cfg)` | The native register type with the same bits, in order, as the lane's tuple of `TC` elements. |
+| `mxu_operand(cfg, side, lane)` | For `side` `Val(:a)` and `Val(:c)`, an `MXURegisterLayout(T, R, position)` giving the native register type `R` that zero-based `lane` holds and the matrix coordinates of its elements of type `T`. |
 | `mxu_muladd(cfg, a, b, c)` | The instruction that accumulates the two prepared operands into C and returns the result. |
 
-For zero-based element `e`, the input layout's `position(e)` gives row and K offsets
-in A. KA reverses the coordinates for B, zero-fills outside the source view and
+For zero-based element `e`, `position(e)` gives the zero-based row and column within the
+instruction tile. In A the column is the K offset. KA reverses the coordinates for B, zero-fills outside the source view and
 packs the gathered bits into `R`. For a native vector word, KA constructs the vector from its
 scalar elements so the compiler can retain it in registers. AMD WMMA and MFMA each use one
 layout for both operands.
-For asymmetric instructions, specialize `mxu_operand(cfg, Val(:a))` and
-`mxu_operand(cfg, Val(:b))` with the actual matrix coordinates for each side.
-KA uses the C coordinate map for both loading and storing.
+For asymmetric instructions, also define `mxu_operand(cfg, Val(:b), lane)` with the actual
+matrix coordinates of B. KA uses the layout of C for both loading and storing, so `R` has the
+same bits, in order, as the lane's tuple of C elements. `MXUVec{n, T}` is the vector register type.
+
+A layout depends only on `cfg` and `lane`, so the shared suite checks on the host that the lanes
+cover every shape of `mxu_shapes`. KA numbers lanes by local index. Define `mxu_lane(cfg)` to
+read the lane from the hardware instead.
 
 For a native instruction, KA chooses the reads of A and B once per K loop. When every
 instruction tile of every K step lies inside both operands, the loop reads them without bounds

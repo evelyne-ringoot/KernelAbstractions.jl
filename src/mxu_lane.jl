@@ -70,19 +70,11 @@ end
 @inline mxu_dot(instruction, a::Tuple, b::Tuple, q, c) =
     mxu_dot(instruction, Base.tail(a), Base.tail(b), q, mxu_muladd(instruction, first(a), first(b)[q], c))
 
-# A register adapter maps each element of the calling lane's accumulator to its
-# zero-based (row, column) within the instruction tile. Loading and storing share this map.
-function mxu_accumulator_position end
-function mxu_accumulator_type end
-
-# Register instructions consume these same scalar C values in their native register
-# type. The coordinate map is shared between the load and the final store.
-@inline function mxu_load_c(cfg::MXUConfig{M, N, K, TA, TC, W, I}, C, i, j) where {M, N, K, TA, TC, W, I <: Backend}
-    layout = MXURegisterLayout(TC, mxu_accumulator_type(cfg), e -> mxu_accumulator_position(cfg, e))
-    return mxu_load_operand(layout, C, i, j)
-end
-@inline function mxu_store!(cfg::MXUConfig{M, N, K, TA, TC, W, I}, C, i, j, c) where {M, N, K, TA, TC, W, I <: Backend}
-    position(e) = (i, j) .+ mxu_accumulator_position(cfg, e)
+# The seed of C and the final store share C's layout.
+@inline mxu_load_c(cfg::MXUConfig, C, i, j) = mxu_load_operand(mxu_operand(cfg, Val(:c)), C, i, j)
+@inline function mxu_store!(cfg::MXUConfig{M, N, K, TA, TC, W}, C, i, j, c) where {M, N, K, TA, TC, W}
+    layout = mxu_operand(cfg, Val(:c))
+    position(e) = (i, j) .+ (@inline layout.position(e))
     values = reinterpret(NTuple{M * N ÷ W, TC}, c)
     return mxu_store_c_values!(position, C, values)
 end

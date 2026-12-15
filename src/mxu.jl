@@ -94,11 +94,18 @@ struct MXURegisterLayout{T, R, Position}
     position::Position
 end
 
-# Many instructions give a lane the same K slice of an A row and a B column.
-# One layout describes both. A backend with asymmetric operands specializes by side.
-@inline mxu_operand(cfg::MXUConfig, ::Val{:a}) = mxu_operand(cfg)
-@inline function mxu_operand(cfg::MXUConfig, ::Val{:b})
-    layout = mxu_operand(cfg)
+# The native vector register of LLVM and of every backend's intrinsics.
+const MXUVec{n, T} = NTuple{n, VecElement{T}}
+
+# The calling work-item's zero-based lane in its unit. KA launches MXU workgroups linearly.
+@inline mxu_lane(cfg::MXUConfig) = (KI.get_local_id(Int32).x - 1) % mxu_width(cfg)
+
+# A lane's layout of A, B or C depends only on the lane, so the host can check it as well.
+@inline mxu_operand(cfg::MXUConfig, side::Val) = mxu_operand(cfg, side, mxu_lane(cfg))
+# Many instructions give a lane the same K slice of an A row and a B column, so A's layout
+# describes both. A backend with asymmetric operands also defines B.
+@inline function mxu_operand(cfg::MXUConfig, ::Val{:b}, lane)
+    layout = mxu_operand(cfg, Val(:a), lane)
     return MXURegisterLayout(layout.type, layout.registers, e -> reverse(@inline layout.position(e)))
 end
 

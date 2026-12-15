@@ -20,12 +20,10 @@ in `MXUConfig` describe the row count and the lane count. `Nothing` selects scal
 arithmetic. The type describes the step and carries no matrix data.
 """
 const SoftMXU{W, TA, TC} = MXUConfig{W, 1, 1, TA, TC, W, Nothing}
-@inline mxu_row(cfg::SoftMXU, i) = i + (KI.get_local_id().x - 1) % mxu_width(cfg)
-@inline mxu_operand(cfg::SoftMXU{W, TA}, ::Val{:a}) where {W, TA} = MXURegisterLayout(TA, TA, _ -> (mxu_row(cfg, 0), 0))
-@inline mxu_operand(::SoftMXU{W, TA}, ::Val{:b}) where {W, TA} = MXURegisterLayout(TA, TA, _ -> (0, 0))
-@inline mxu_load_c(cfg::SoftMXU{W, TA, TC}, C, i, j) where {W, TA, TC} = mxu_get(TC, C, mxu_row(cfg, i), j)
+@inline mxu_operand(::SoftMXU{W, TA}, ::Val{:a}, lane) where {W, TA} = MXURegisterLayout(TA, TA, _ -> (lane, 0))
+@inline mxu_operand(::SoftMXU{W, TA}, ::Val{:b}, lane) where {W, TA} = MXURegisterLayout(TA, TA, _ -> (0, 0))
+@inline mxu_operand(::SoftMXU{W, TA, TC}, ::Val{:c}, lane) where {W, TA, TC} = MXURegisterLayout(TC, TC, _ -> (lane, 0))
 @inline mxu_muladd(::SoftMXU{W, TA, TC}, a, b, c) where {W, TA, TC} = c + convert(TC, a) * convert(TC, b)
-@inline mxu_store!(cfg::SoftMXU, C, i, j, c) = mxu_set!(C, mxu_row(cfg, i), j, c)
 
 # Scalar arithmetic available in device code. Backends can enable extra scalar types or
 # specialize a pair when its conversion or multiplication has device-specific restrictions.
