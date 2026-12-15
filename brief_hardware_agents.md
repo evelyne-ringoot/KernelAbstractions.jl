@@ -36,7 +36,7 @@ export JULIA_PROJECT="$(mktemp -d "$PWD/tmp/amd-env.XXXXXX")"
 export JULIA_NUM_PRECOMPILE_TASKS=1 JULIA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 julia -e 'using Pkg; Pkg.develop([PackageSpec(path=pwd()), PackageSpec(path=joinpath(pwd(), "lib", "KernelInterface"))])'
 julia -e 'using Pkg; Pkg.add(url="https://github.com/JuliaGPU/AcceleratedKernels.jl", rev="main")'
-julia .buildkite/develop_backend.jl https://github.com/JuliaGPU/AMDGPU.jl main
+julia .buildkite/develop_backend.jl https://github.com/JuliaGPU/AMDGPU.jl tb/mfma-cdna
 ```
 
 ## Verify the numerical result and the instruction
@@ -91,7 +91,10 @@ end
 
 The C layout moved into `mxu_operand(cfg, Val(:c), lane)` and the lane is read once per layout
 through `mxu_lane`. The AMD layouts were compared with the previous formulas on a host without a
-GPU. No AMD device has compiled them.
+GPU. No AMD device has compiled them. Every MFMA multiply now calls `MFMA_CDNA.mma` from
+[AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284). The setup above uses that PR's
+branch, which wraps FP16 only: apply the BF16 and FP32 addition from the
+[PR draft](draft_pr.md#dependencies) to `.backend/` first. None of this has been compiled.
 
 The shared suite covers all eight global/shared placements of A, B and C, full and clipped
 tiles, repeated updates, strided views, workgroup geometry and precision selection. The ROCm

@@ -90,6 +90,7 @@ their fences. Both paths use the same coordinates to load and store C.
 
 FP16 warp instructions cover four 8×8×4 products on Volta, 16×8×8 on Turing, and 16×8×16
 on Ampere through Hopper. AMD supports RDNA3 WMMA and MI200/MI300 MFMA.
+[Dependencies](#dependencies)
 [AMD handoff](brief_hardware_agents.md) · [Prototype decisions](MXU.md)
 
 ### Testing
@@ -112,6 +113,61 @@ on SM70/SM75. AMD emitted all eight expected instructions on gfx1100, gfx90a and
 1,036 fragment-layout checks. Physical AMD validation is pending. The earlier Ada reproducer
 passed all 1,280 cases on RTX PRO with `ptxas` 13.5.37.
 [AMD hardware handoff](brief_hardware_agents.md) · [Original compiler report](https://github.com/evelyne-ringoot/KernelAbstractions.jl/blob/6c53d05a0ab50d8a410f06a23dbfe2072fbeb0c8/draft_ptxas_issue.md)
+
+## Dependencies
+
+Two backend extensions call functions from open backend PRs and do not load with the released packages.
+
+**Intel: [oneAPI.jl#815](https://github.com/JuliaGPU/oneAPI.jl/pull/815)** at `b9b46a3`, with two edits.
+[Intel source](ext/oneAPIExt.jl) uses its `sub_group_f16_f16_matrix_mad_k16` and `subgroup_matrix_shapes`.
+
+- `src/compiler/compilation.jl`, lines 265 and 270. The PR admits only oneAPI.jl's bundled driver
+  from build 39758. The Max 1550 results here use the system driver, build 33578.
+
+  ```julia
+  driver.patch >= 39758 || return ()                                   # line 265
+  driver.patch >= 33578 || return ()                                   # becomes
+  (oneL0.LTS[] || oneL0.bundled_driver[] !== true) && return ()        # line 270
+  oneL0.LTS[] && return ()                                             # becomes
+  ```
+
+- `src/oneAPIKernels.jl`, lines 119–122. `KI.kernel_function` fixes the sub-group width at 32 on
+  Max 1550 and throws for any other. KA passes `sub_group_size = 16` as a compiler option.
+
+  ```julia
+  sub_group_size = KI.sub_group_size(backend)                          # lines 119–122
+  if get(kwargs, :sub_group_size, sub_group_size) != sub_group_size
+      throw(ArgumentError("KernelInterface kernels are compiled for a sub-group size of ..."))
+  end
+  sub_group_size = get(kwargs, :sub_group_size, KI.sub_group_size(backend))   # become
+  ```
+
+**AMD: [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284)** at `5df55afe4a`, with one addition.
+[AMD source](ext/AMDGPUExt.jl) calls its `MFMA_CDNA.mma` for every MFMA multiply. The PR's lane layouts equal KA's.
+
+- `src/device/gcn/mfma_cdna.jl`. The PR wraps FP16 only. BF16 and FP32 need one constant after
+  line 37 and two instructions with their `mma` methods after line 187:
+
+  ```julia
+  const LLVMVec4I16 = NTuple{4, VecElement{Int16}}                     # after line 37
+
+  @device_function _f32_16x16x16_bf16_1k(a::LLVMVec4I16, b::LLVMVec4I16, c::LLVMVec4F32) = ccall(   # after line 187
+      "llvm.amdgcn.mfma.f32.16x16x16bf16.1k", llvmcall, LLVMVec4F32,
+      (LLVMVec4I16, LLVMVec4I16, LLVMVec4F32, Int32, Int32, Int32), a, b, c, 0, 0, 0)
+  @device_function _f32_16x16x4_f32(a::Float32, b::Float32, c::LLVMVec4F32) = ccall(
+      "llvm.amdgcn.mfma.f32.16x16x4f32", llvmcall, LLVMVec4F32,
+      (Float32, Float32, LLVMVec4F32, Int32, Int32, Int32), a, b, c, 0, 0, 0)
+  mma(a::FragmentA{Int16}, b::FragmentB{Int16}, c::FragmentC_F32) =
+      FragmentC_F32(_f32_16x16x16_bf16_1k(a.data, b.data, c.data))
+  mma(a::Fragment{M, 4, Float32, 1}, b::Fragment{4, N, Float32, 1}, c::FragmentC_F32) =
+      FragmentC_F32(_f32_16x16x4_f32(a.data[1].value, b.data[1].value, c.data))
+  ```
+
+- To run AMD: lines 141 and 295 of `.buildkite/pipeline.yml` and the [AMD brief](brief_hardware_agents.md)
+  develop AMDGPU.jl from a branch. Point them at one holding the PR and this addition. Once
+  released, raise `AMDGPU = "2"` on line 54 of `Project.toml` to that version.
+
+Neither the addition nor the AMD extension has been compiled or run.
 
 ## Impact on precompilation, library size and existing kernels
 
@@ -219,7 +275,12 @@ so mixed precision needs a conversion strategy before `mxu_shapes` advertises it
 To establish support, run the shared suite with `MetalBackend` on Apple7 or newer, including
 one and several SIMD groups per workgroup and a padded request such as 33 work-items. Confirm
 the multiply-accumulate in the generated AIR and compare a full-tile and an edge-heavy case with
-software. None of this has run on Apple hardware. Metal 4's `matmul2d` is a separate possible adapter.
+software. None of this has run on Apple hardware.
+
+Metal 4's `matmul2d` is a second possible adapter. [Metal.jl#1233](https://github.com/JuliaGPU/Metal.jl/pull/1233)
+lets it read `@Const` matrices and unit-range views, which covers A and B, including FP16 inputs
+with FP32 accumulation and clipped tiles. An adapter would still need to create the cooperative
+accumulator from element types alone, because KA seeds C before it sees a tile of A or B.
 [Metal.jl matrices](https://metal.juliagpu.org/stable/api/kernel/#SIMD-group-matrices) · [Metal.jl GEMM](https://github.com/JuliaGPU/Metal.jl/blob/main/src/gemm.jl) · [Apple feature tables](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf) · [Metal 4 example](https://developer.apple.com/documentation/metal/running-inline-ml-operations-in-a-shader-with-metal-4) · [Original proposal](https://github.com/evelyne-ringoot/KernelAbstractions.jl/blob/6c53d05a0ab50d8a410f06a23dbfe2072fbeb0c8/metal_integration.md) · [Tests](test/mxu_workgroup.jl)
 
 ## Performance results

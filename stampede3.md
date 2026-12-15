@@ -60,7 +60,7 @@ Monitor: `squeue -u $USER`, `showq -u`, `scancel <jobid>`, `qlimits`, `sinfo -p 
 
 | | Quota | Notes |
 |---|---|---|
-| `$HOME` | 15 GB, 300k files | backed up; `~/.julia` lives here and counts against it |
+| `$HOME` | 15 GB, 300k files | backed up; `~/.julia` is a symlink to `$WORK/.julia` (since 2026-12-15) |
 | `$WORK` | 1 TB, 3M files | not backed up |
 | `$SCRATCH` | none | run jobs here; files untouched for 10 days are purged |
 | `/tmp` | 3.5 TB | node-local on GPU nodes |
@@ -74,9 +74,11 @@ Monitor: `squeue -u $USER`, `showq -u`, `scancel <jobid>`, `qlimits`, `sinfo -p 
    zstd version mismatch until it is cleared). It resets each time you enter a node.
 4. Keep GPU packages out of this repo's `Project.toml`: use a separate project directory that
    `Pkg.develop`s the repo and adds `oneAPI` or `CUDA`.
-5. **Watch the `$HOME` quota.** `~/.julia` is 8.9 GB and `$HOME` is at 14 of 15 GB
-   (2026-12-12). `source $WORK/ka-gpu/env.sh` does steps 2 and 3 and also puts a second depot
-   on `$WORK` first (`JULIA_DEPOT_PATH`), so new downloads and caches land there while
+5. **Keep the depot off `$HOME`.** `~/.julia` (8.9 GB, including the juliaup-installed Julia)
+   was moved to `$WORK/.julia` on 2026-12-15 and `~/.julia` is now a symlink to it, so every
+   `~/.julia/...` path below still works. Don't replace the symlink with a real directory.
+   `source $WORK/ka-gpu/env.sh` does steps 2 and 3 and also puts a second depot,
+   `$WORK/julia-depot`, first (`JULIA_DEPOT_PATH`), so new downloads and caches land there while
    everything already in `~/.julia` is reused. With it sourced, "the global environment"
    below is `$WORK/julia-depot/environments/v1.13/`, not `~/.julia/environments/`.
 

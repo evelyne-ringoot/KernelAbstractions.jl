@@ -4,6 +4,7 @@ import KernelAbstractions
 import KernelAbstractions: MXUConfig, MXURegisterLayout, MXUVec, mxu_shapes, mxu_operand, mxu_muladd
 import AMDGPU
 import AMDGPU.Device.WMMA_RDNA3 as WMMA
+import AMDGPU.Device.MFMA_CDNA as MFMA
 
 KernelAbstractions.fold_threshold(::AMDGPU.ROCBackend) = 16
 KernelAbstractions.mxu_software_type(::AMDGPU.ROCBackend, ::Type{AMDGPU.BFloat16}) = true
@@ -25,19 +26,15 @@ end
 mxu_shapes(::AMDGPU.ROCBackend, TA::Type, TC::Type) = instruction_shapes(instruction_family(), TA, TC)
 instruction_shapes(family, TA, TC) = ()
 
-# AMDGPU.jl wraps WMMA registers in fragment types at the instruction boundary.
-@inline function wmma(a::MXUVec{16, T}, b, c) where {T}
-    return WMMA.mma(WMMA.FragmentA{T}(a), WMMA.FragmentB{T}(b), WMMA.FragmentC_F32(c)).data
+# AMDGPU.jl wraps WMMA and MFMA registers in fragment types at the instruction boundary.
+for (multiply, I, n) in ((:wmma, :WMMA, 16), (:mfma, :MFMA, 4))
+    @eval @inline $multiply(a::MXUVec{$n, T}, b, c) where {T} =
+        $I.mma($I.FragmentA{T}(a), $I.FragmentB{T}(b), $I.FragmentC_F32(c)).data
 end
-
-# LLVM needs the intrinsic name and its register signature as literals.
-@generated function amdgcn(::Val{Name}, a::R, b::R, c::C) where {Name, R, C}
-    return :(ccall($(String(Name)), llvmcall, $C, ($R, $R, $C, Int32, Int32, Int32), a, b, c, 0, 0, 0))
-end
-function amdgcn(name)
-    intrinsic = Val(Symbol("llvm.amdgcn.mfma.", name))
-    return (a, b, c) -> amdgcn(intrinsic, a, b, c)
-end
+# FP32 MFMA holds one value per lane: a fragment of a 16×4 A and of a 4×16 B.
+@inline mfma(a::Float32, b::Float32, c) = MFMA.mma(
+    MFMA.Fragment{16, 4, Float32, 1}((VecElement(a),)), MFMA.Fragment{4, 16, Float32, 1}((VecElement(b),)), MFMA.FragmentC_F32(c)
+).data
 
 # Each row registers one supported shape, the lane's A/B layout and its multiply.
 # Each set of 16 lanes advances by one register operand along K. WMMA already
@@ -45,9 +42,9 @@ end
 for (family, TA, TC, multiply, K, R) in (
         (WMMAConfig, Float16, Float32, wmma, 16, MXUVec{16, Float16}),
         (WMMAConfig, AMDGPU.BFloat16, Float32, wmma, 16, MXUVec{16, Int16}),
-        (MFMAConfig, Float16, Float32, amdgcn("f32.16x16x16f16"), 16, MXUVec{4, Float16}),
-        (MFMAConfig, AMDGPU.BFloat16, Float32, amdgcn("f32.16x16x16bf16.1k"), 16, MXUVec{4, Int16}),
-        (MFMAConfig, Float32, Float32, amdgcn("f32.16x16x4f32"), 4, Float32),
+        (MFMAConfig, Float16, Float32, mfma, 16, MXUVec{4, Float16}),
+        (MFMAConfig, AMDGPU.BFloat16, Float32, mfma, 16, MXUVec{4, Int16}),
+        (MFMAConfig, Float32, Float32, mfma, 4, Float32),
     )
     cfg, count = family{K, TA, TC}, sizeof(R) ÷ sizeof(TA)
     @eval begin
