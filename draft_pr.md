@@ -1,6 +1,6 @@
 # Workgroup matrix multiply-accumulate
 
-Draft proposal to integrate tensorcores/matrix-multiply-units, so-called MXUs into KA. Summary: abstract the idea that a matmul is happening within a workgroup through a number of warps in sync of a user-selected number of tiles. Padding of tiles and threads is integrated. All matmul-like units, including the CPU AMX and similar, can fit into that structure, provided the hardware-plugins exist (CPU AMX still needs one), demonstrated through integration of several generations of NVIDIA architecture. Library source grows 11.5% by line count. The fastest precompile took 1.28 s longer than `main`. Five existing kernels generated identical optimized device LLVM.
+Draft proposal to integrate tensorcores/matrix-multiply-units, so-called MXUs into KA. Summary: abstract the idea that a matmul is happening within a workgroup through a number of warps in sync of a user-selected number of tiles. Padding of tiles and threads is integrated. All matmul-like units, including the CPU AMX and similar, can fit into that structure, provided the hardware-plugins exist (CPU AMX still needs one), demonstrated through integration of several generations of NVIDIA architecture. Library source grows 11.4% by line count. The fastest precompile took 1.28 s longer than `main`. Five existing kernels generated identical optimized device LLVM.
 
 This is a first proposal draft tested on RTX PRO 6000 Blackwell Server Edition, B200 and Intel Max 1550 (RTX 4060 and H100 testing is pending), but the performance is still underwhelming so work in progress. Also there is probably some more abstractions that can be added at the lowest level in the CUDACoreExt, still reviewing. Discussion, comments, ideas, contributions welcome. A lot of the performance relies on writing the kernel in a parametric way, where parameters (tiles) are then optimized by hardware: users can write generic code, and then without hardware-specific knowledge beyond what a tensorcore is, run a parameter search.
 
@@ -10,8 +10,8 @@ This is a first proposal draft tested on RTX PRO 6000 Blackwell Server Edition, 
 A kernel can compute `C += A * B` in workgroup-local memory and consume C before global store.
 Host GEMM cannot access that live tile. For standalone 4096² GEMM, the same portable kernel is
 16.7× faster than previous KA on RTX PRO and 34.6× on B200, reaching 31% and 28% of cuBLAS
-throughput respectively. On one stack of an Intel Max 1550 it is 24.7× faster than previous KA
-and 1.84× faster than oneMKL's FP32 GEMM, launched with `tile=(128,128), factor=(4,2)`. [Shared C example](examples/tensor_matmul_shared.jl) · [Measurements](#performance-results)
+throughput respectively. On one stack of an Intel Max 1550 it is 24.2× faster than previous KA
+and 1.80× faster than oneMKL's FP32 GEMM, launched with `tile=(128,128), factor=(4,2)`. [Shared C example](examples/tensor_matmul_shared.jl) · [Measurements](#performance-results)
 
 ```julia
 using KernelAbstractions
@@ -75,8 +75,8 @@ The same 64³ FP16→FP32 declaration selects different instructions on two Blac
 - **Max 1550 (Xe-HPC).** Each 16-lane sub-group issues `dpas` on an 8×16×16 fragment. A lane
   holds its column of A, B and C, and KA's 32-lane unit is two sub-groups that share A.
   Aligned dense A and B take one vector load per register. Clipped, strided or odd-height
-  operands keep KA's checked scalar reads. Workspace kernels compile for 16 lanes with the
-  `dpas` SPIR-V extension.
+  operands keep KA's checked scalar reads. Workspace kernels ask oneAPI.jl for 16 lanes
+  through a compiler option. [Dependencies](#dependencies)
 
 KA implements the inner K loop and bounds checks. The caller controls when to load and publish C.
 A register adapter supplies shapes, lane layouts, register types and a multiply. KA builds
@@ -96,10 +96,9 @@ on Ampere through Hopper. AMD supports RDNA3 WMMA and MI200/MI300 MFMA.
 ### Testing
 
 Julia 1.13.3 passed the package suite (2,956 CPU back-end checks) and docs/doctests.
-The resident API passed 127 workgroup checks on PoCL, 131 on Max 1550 and 289 on B200, covering seeded
+The resident API passed 127 workgroup checks on PoCL, 134 on Max 1550 and 289 on B200, covering seeded
 edges, all eight memory placements and aligned views inside NaN-filled parents. RTX PRO passed 196
-before those three view checks and the whole-block reads were added, so it needs a rerun. The Max 1550
-run predates the three-method adapter interface. [Intel handoff](brief_intel.md) ·
+before those three view checks and the whole-block reads were added, so it needs a rerun.
 [H100 handoff](brief_h100.md) Per-element counters confirmed one
 C read and one write across 16 caller-selected B200 panels, and zero accesses for empty K
 in the optimized kernel. On Max 1550 the driver's assembly shows `dpas.8x8` in the public kernel,
@@ -117,6 +116,7 @@ passed all 1,280 cases on RTX PRO with `ptxas` 13.5.37.
 ## Dependencies
 
 Two backend extensions call functions from open backend PRs and do not load with the released packages.
+The Intel combination below passed the shared suite and the timings on Max 1550.
 
 **Intel: [oneAPI.jl#815](https://github.com/JuliaGPU/oneAPI.jl/pull/815)** at `b9b46a3`, with two edits.
 [Intel source](ext/oneAPIExt.jl) uses its `sub_group_f16_f16_matrix_mad_k16` and `subgroup_matrix_shapes`.
@@ -176,13 +176,13 @@ Neither the addition nor the AMD extension has been compiled or run.
 | Package precompilation | 36.067 s | 37.342 s | +3.54% |
 | Package import | 0.852 s | 0.860 s | +0.92% |
 | First ordinary kernel launch | 0.432 s | 0.496 s | +15.03% |
-| Library source lines | 10,735 | 11,973 | +11.53% |
-| Library source size | 404.9 KiB | 464.7 KiB | +14.77% |
+| Library source lines | 10,735 | 11,957 | +11.38% |
+| Library source size | 404.9 KiB | 463.7 KiB | +14.52% |
 | Whole package tree, uncompressed | 0.903 MiB (924.7 KiB) | 1.043 MiB (1,068.5 KiB) | +15.54% |
 | KA precompile cache on CPU (`.ji` + `.so`) | 20.55 MiB | 21.18 MiB | +3.07% |
 
 Source counts include comments and blank lines in `src/`, `ext/` and `lib/KernelInterface/src/`.
-Of 1,238 net new lines, 802 are in core and 436 in backend extensions (328 CUDA, 61 AMD, 47 Intel).
+Of 1,222 net new lines, 802 are in core and 420 in backend extensions (328 CUDA, 58 AMD, 34 Intel).
 The timing, cache and whole-tree rows predate the Intel extension and the whole-block reads.
 With both, on a Stampede3 Skylake node, the fastest of three fresh processes precompiled KA in
 24.28 s against 23.78 s on `main` (+2.1%) with a 21.61 MiB cache against 20.86 MiB (+3.6%).
@@ -218,11 +218,12 @@ after normalizing generated names and addresses. The CUDA adapter is optional. [
 
 - **Max 1550 operand reads.** Vector loads need dense FP16 operands with 4-byte aligned columns
   and K panels in multiples of 16. An odd row count, a strided view or a clipped edge tile uses
-  checked scalar reads: 1031² takes 1,389 µs against 244 µs at 1024² with the same launch.
+  checked scalar reads: 1031² takes 1,412 µs against 252 µs at 1024² with the same launch.
   C is seeded and stored element by element. The software path keeps its bounds checks:
-  without them Intel's compiler failed to build an Int32 kernel (undefined 64-bit `__spirv_IAddCarry`). oneAPI.jl compiles KernelInterface kernels for its
-  widest sub-group, so the extension builds the 16-lane kernel through oneAPI.jl internals
-  until oneAPI.jl offers that option. [Intel source](ext/oneAPIExt.jl)
+  without them Intel's compiler failed to build an Int32 kernel (undefined 64-bit `__spirv_IAddCarry`).
+  On the oneAPI.jl branch this depends on, the driver's code for one kernel grew from 4,779 to
+  4,948 instructions with either extension. 512² takes 157 µs, against 153 µs with the previous
+  extension on that branch and 151 µs on oneAPI.jl 2.11. 4096² is unchanged. [Intel source](ext/oneAPIExt.jl)
 
 A local callable shadowing an imported `mxu_muladd!` can trigger the missing-workspace diagnostic.
 Give the local callable a different name.
@@ -319,11 +320,11 @@ The environment needs this KA checkout, CUDACore and cuBLAS.
 | B200 | 2048×2048 | 35.8 | 2,501.7 | 210.8 |
 | B200 | 4096×4096 | 157.7 | 19,633.7 | 567.1 |
 
-Max 1550 used Julia 1.13.3, oneAPI.jl 2.11.0, GPUCompiler 2.29.0, oneMKL 2026.1.0 and Intel
-compute runtime 25.18.33578 with IGC 2.11.37. One Level Zero device is one of the card's two stacks:
+Max 1550 used Julia 1.13.3, oneAPI.jl [#815](#dependencies) with its two edits, GPUCompiler 2.29.0,
+oneMKL 2026.2.0 and the system's Intel compute runtime 25.18.33578 with IGC 2.11.37. One Level Zero device is one of the card's two stacks:
 64 Xe-cores with 512 XMX engines. oneMKL has no FP16 GEMM, so the vendor column multiplies the same values in FP32.
 The procedure is the one above with `oneArray` inputs. The repository's `dense` mode calls
-cuBLAS and does not cover oneAPI yet. The Max 1550 results are from revision `e9fd396`. The RTX PRO
+cuBLAS and does not cover oneAPI yet. The Max 1550 results are the second of two runs at revision `fd541da`. The RTX PRO
 results predate the whole-block reads.
 
 **Max 1550 launch parameters.** The reported result needs these keywords of the unchanged example:
@@ -333,9 +334,9 @@ optimized_matmul!(backend, C, A, B; workgroupsize = (16, 16), tile = (128, 128),
 ```
 
 The factor decides. Of 115 swept combinations at 4096², the four fastest all use `(4,2)` and
-stay within 3% across 128×128 to 256×256 tiles and 16×16 to 32×32 workgroups, in an order that
-changes between runs. The best other factor is 22% slower. The example's defaults, a 128×256 tile
-with `factor=(4,8)` at this size, were tuned on NVIDIA and reach 13.39 TFLOP/s here. A factor
+stay within 1% across 128×128 to 256×256 tiles and 16×16 to 32×32 workgroups, in an order that
+changes between runs. The best other factor is 20% slower. The example's defaults, a 128×256 tile
+with `factor=(4,8)` at this size, were tuned on NVIDIA and reach 13.43 TFLOP/s here. A factor
 counts native fragments, 16×8 outputs on NVIDIA and 8×32 on Max 1550. `(4,8)` keeps 32 C
 fragments per sub-group, about 256 registers where the device has 128, so C spills at every
 K step. `(4,2)` keeps 8 fragments in 64 registers. Below 2048² the default 64×64 tile with
@@ -343,11 +344,11 @@ K step. `(4,2)` keeps 8 fragments in 64 registers. Below 2048² the default 64×
 
 | GPU | Matrix size | oneMKL FP32 (µs) | Previous KA (µs) | KA XMX, defaults (µs) | KA XMX, 128×128 tile, factor (4,2) (µs) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Max 1550, one stack | 512×512 | 57.1 | 153.2 | 112.6 | 157.5 |
-| Max 1550, one stack | 1024×1024 | 138.0 | 1,105.5 | 181.6 | 243.7 |
-| Max 1550, one stack | 1031×1031 | 172.4 | 1,282.3 | 1,602.3 | 1,388.8 |
-| Max 1550, one stack | 2048×2048 | 731.1 | 9,100.3 | 887.7 | 501.7 |
-| Max 1550, one stack | 4096×4096 | 5,427.0 | 73,061.4 | 10,266.5 | 2,953.4 |
+| Max 1550, one stack | 512×512 | 59.6 | 151.7 | 118.6 | 157.6 |
+| Max 1550, one stack | 1024×1024 | 145.1 | 1,084.8 | 192.2 | 251.7 |
+| Max 1550, one stack | 1031×1031 | 173.3 | 1,268.7 | 1,667.0 | 1,412.4 |
+| Max 1550, one stack | 2048×2048 | 731.8 | 8,992.0 | 912.0 | 506.6 |
+| Max 1550, one stack | 4096×4096 | 5,391.9 | 72,619.4 | 10,233.8 | 2,995.6 |
 
 H100 is not measured yet. It runs on a separate cluster. [H100 handoff](brief_h100.md)
 
@@ -358,7 +359,7 @@ scalar FP32 fused multiply-adds. KA tensor cores and cuBLAS use dense FP16 with 
 | --- | ---: | ---: | ---: | ---: | ---: |
 | RTX PRO 6000 Server | 120 | 467.8 | 6.07 (5.1%) | 101.61 (21.7%) | 325.02 (69.5%) |
 | B200 | 75 | 2,250 | 7.00 (9.3%) | 242.36 (10.8%) | 871.48 (38.7%) |
-| Max 1550, one stack | 26.2 | 419.4 | 1.88 (7.2%) | 46.54 (11.1%) | no FP16 GEMM |
+| Max 1550, one stack | 26.2 | 419.4 | 1.89 (7.2%) | 45.88 (10.9%) | no FP16 GEMM |
 | H100 | 67 | 989.5 | pending | pending | pending |
 
 Tensor peaks use published dense FP16/FP32 rates. Scalar peaks use NVIDIA’s server specifications per GPU.
@@ -367,12 +368,12 @@ Tensor peaks use published dense FP16/FP32 rates. Scalar peaks use NVIDIA’s se
 
 Intel publishes no TFLOP/s rate for Max 1550. Its peaks here are derived per stack from Intel's
 per-Xe-core rates, 4,096 FP16 XMX and 256 FP32 vector operations per cycle, times 64 Xe-cores
-and the 1.6 GHz maximum clock. oneMKL's FP32 GEMM reaches 25.32 TFLOP/s, 97% of that FP32 peak.
+and the 1.6 GHz maximum clock. oneMKL's FP32 GEMM reaches 25.49 TFLOP/s, 97% of that FP32 peak.
 The H100 tensor peak is half of NVIDIA's 1,979 TFLOP/s, which assumes sparsity.
 [Xe-core rates](https://www.intel.com/content/www/us/en/docs/oneapi/optimization-guide-gpu/2024-2/intel-xe-gpu-architecture.html) ·
 [Max 1550](https://www.intel.com/content/www/us/en/products/sku/232873/intel-data-center-gpu-max-1550/specifications.html) · [H100](https://www.nvidia.com/en-us/data-center/h100.html)
 
 The B200 result at 4096² exceeds its 75 TFLOP/s scalar FP32 peak. Instruction inspection
 confirmed `mma.sync` on RTX PRO and `tcgen05.mma` on B200 at every measured size.
-Max 1550 at 46.54 TFLOP/s exceeds its 26.2 TFLOP/s FP32 vector peak with `dpas.8x8`.
-That rate uses `tile=(128,128), factor=(4,2)`. The example's defaults reach 13.39 TFLOP/s (3.2%).
+Max 1550 at 45.88 TFLOP/s exceeds its 26.2 TFLOP/s FP32 vector peak with `dpas.8x8`.
+That rate uses `tile=(128,128), factor=(4,2)`. The example's defaults reach 13.43 TFLOP/s (3.2%).

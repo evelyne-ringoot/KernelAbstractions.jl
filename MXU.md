@@ -47,7 +47,7 @@ macros for syntax.
 ## Hardware validation and history
 
 Record the revision, device, resource use and timings in the PR draft.
-[AMD validation](brief_hardware_agents.md) · [Intel handoff](brief_intel.md) · [H100 handoff](brief_h100.md) · [Validation results](draft_pr.md#testing)
+[AMD validation](brief_hardware_agents.md) · [H100 handoff](brief_h100.md) · [Validation results](draft_pr.md#testing)
 
 The subgroup prototype and its measurements are preserved at `6c53d05` on
 `er/tensorcores`. The archived briefs record its API alternatives and hardware
