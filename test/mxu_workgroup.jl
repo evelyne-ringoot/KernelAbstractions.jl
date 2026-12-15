@@ -235,7 +235,7 @@ function workgroup_mxu_tests(backend, AT)
     cuda = Base.get_extension(KernelAbstractions, :CUDACoreExt)
     cuda_mma, sm100 = workgroup_mxu_cuda_target(cuda, b)
     intel = Base.get_extension(KernelAbstractions, :oneAPIExt)
-    register = cuda_mma ? :warp : intel !== nothing && b isa intel.oneAPIBackend && intel.xmx() ? :dpas : nothing
+    register = cuda_mma ? :warp : intel !== nothing && b isa intel.oneAPIBackend && !isempty(intel.shapes()) ? :dpas : nothing
     subgroup = KernelAbstractions.KI.supports_subgroups(b) ? KernelAbstractions.KI.sub_group_size(b) : 32
     rng = Random.MersenneTwister(202612)
     a = Float16.(rand(rng, -3:3, 79, 83))
