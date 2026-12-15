@@ -100,6 +100,23 @@ julia -e 'using Pkg; check=abspath(".buildkite/check_sources.jl"); Pkg.test("AMD
 julia examples/tensor_matmul_benchmark.jl 'using AMDGPU; AMDGPU.ROCBackend()' 4096
 ```
 
+## Open code reductions
+
+These change the contract of every register adapter. Before keeping one, run the shared suite
+and compare the generated code on AMD, NVIDIA and Intel.
+
+- **C as a third operand layout.** An adapter describes C through `mxu_accumulator_position`
+  and `mxu_accumulator_type`, which `src/mxu_lane.jl` at once recombines into an
+  `MXURegisterLayout`. With `mxu_operand(cfg, Val(:c))` the backend contract drops from five
+  methods to three. Saves about 4 lines in core and 1 per adapter.
+- **Lane index from core.** The CUDA and Intel extensions and `src/mxu_fallback.jl` each compute
+  the lane from the local index, while AMD reads the hardware lane. A core `mxu_lane(cfg)`
+  passed to layouts as `position(lane, e)` makes position maps pure, so one host test can check
+  that an adapter's layouts cover the instruction tile. The lane source affects bounds-check
+  folding.
+- **One `Vec{n, T}` alias in core.** It replaces CUDA's `Vec2` and the `Vec` of AMD and Intel.
+  Saves a line or two, so do it along with another change.
+
 ## Report
 
 Record the revision and working changes, Julia, AMDGPU and ROCm versions, GPU model,

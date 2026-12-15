@@ -98,7 +98,7 @@ Julia 1.13.3 passed the package suite (2,956 CPU back-end checks) and docs/docte
 The resident API passed 127 workgroup checks on PoCL, 131 on Max 1550 and 250 on B200, covering seeded
 edges, all eight memory placements and aligned views inside NaN-filled parents. RTX PRO passed 196
 before those three view checks and the whole-block reads were added, so it needs a rerun.
-[H100 handoff](brief_h100.md) · [B200 handoff](brief_b200.md) Per-element counters confirmed one
+[H100 handoff](brief_h100.md) Per-element counters confirmed one
 C read and one write across 16 caller-selected B200 panels, and zero accesses for empty K
 in the optimized kernel. On Max 1550 the driver's assembly shows `dpas.8x8` in the public kernel,
 and 115 swept workgroup, tile and factor combinations matched the CPU exactly at 4096².

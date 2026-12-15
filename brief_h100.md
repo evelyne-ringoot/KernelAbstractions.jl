@@ -17,7 +17,7 @@ extension selects the 16×8×16 `mma.sync` warp fragment. `wgmma` is not impleme
    at five sizes. Capture `mma.sync` from the optimized kernel at each size.
 4. **Whole-block reads.** KA now chooses the A and B reads once per K loop and skips bounds
    checks when every K step lies inside both operands. This changes the warp path's generated
-   code and no NVIDIA GPU has run it. Compare the dense benchmark with revision `9b93bba`,
+   code. On NVIDIA only a B200 has run it, where most kernels use `tcgen05` instead. Compare the dense benchmark with revision `9b93bba`,
    which reads every element through a bounds check. [K loop](src/mxu_workgroup.jl)
 5. **Reach 10% of peak.** The dense FP16 tensor peak is 989.5 TFLOP/s, so 4096² has to
    finish in 1,389 µs. If the defaults miss it, time `optimized_matmul!` over its
