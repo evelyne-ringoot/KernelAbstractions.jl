@@ -4,18 +4,19 @@ AMDGPU.jl#1284, now merged, wraps three MFMA instructions. A fork branch wraps t
 ones whose element types Julia has, each run on hardware that has it. Do the same for CUDA.jl
 (NVIDIA agent) and oneAPI.jl (Intel agent). The tables below list every instruction still to
 be included. No KA code changes in this task.
-[AMD branch](https://github.com/evelyne-ringoot/AMDGPU.jl/tree/er/mfma-cdna-extensions) · [Its test report](https://github.com/evelyne-ringoot/AMDGPU.jl/blob/er/mfma-cdna-extensions/MFMA_CDNA_TEST_REPORT.md) · [What each package lacks](intel_nvidia_matrix_instructions.md) · [Coverage table](draft_pr.md#instruction-coverage-of-the-backend-packages) · [Guidelines](MXU.md#reviewing-mxu-abstractions)
+[AMD branch](https://github.com/evelyne-ringoot/AMDGPU.jl/tree/er/mfma-cdna-extensions) · [Its test report](https://github.com/evelyne-ringoot/AMDGPU.jl/blob/er/mfma-cdna-extensions/MFMA_CDNA_TEST_REPORT.md) · [Coverage table](draft_pr.md#instruction-coverage-of-the-backend-packages) · [Guidelines](MXU.md#reviewing-mxu-abstractions)
 
 ## Method, as done for AMD
 
-1. **Start from the inventory.** It lists every instruction from the compiler's own
-   definitions against what the package wraps. It was read from sources and nothing in it was
-   compiled or run, so check a row before you rely on it.
+1. **Start from the tables below.** Every row was checked against the vendor's documentation,
+   the compiler and the package on 2026-12-18. Nothing in them was compiled or run, so compile a
+   row before you rely on it. [Sources](#sources)
 2. **One table drives everything.** A constant lists input type, intrinsic suffix, targets
    and shapes. One `@eval` loop derives the fragment types, the register packing, the intrinsic
    name and the `mma` method from each row. [AMD table and loop](https://github.com/evelyne-ringoot/AMDGPU.jl/blob/er/mfma-cdna-extensions/src/device/gcn/mfma_cdna.jl)
 3. **Existing calls keep their meaning.** One trailing argument selects another instruction
-   and defaults to the old one. KA's adapter has to pass unchanged on your branch.
+   and defaults to the old one. KA's adapter has to pass unchanged on your branch. On
+   oneAPI.jl that check also needs the edit under [Dependencies](draft_pr.md#dependencies).
 4. **Take the layout from the vendor's reference** and write it once, as index functions that
    loads and stores share.
 5. **Test in three layers, all generated from the table.**
@@ -28,12 +29,16 @@ be included. No KA code changes in this task.
    fails to compile.
 7. **Leave out, and list with the reason.** `datatype NA` means that neither Julia nor the
    package has the element type. Search the General registry before writing that: Microfloats.jl
-   and DLFP8Types.jl define FP8, FP6 and FP4. Ask before adding a dependency.
+   defines FP8, FP6 and FP4, and DLFP8Types.jl defines FP8. Ask before adding a dependency.
 8. **Report per instruction and target** `run`, `compiled` or `–`. Check that the device test
    count is the one the table predicts, so nothing was skipped. Claim hardware only for what
    ran: AMD's branch excludes MI100, because none was available.
-9. **Run the oldest Julia the package supports.** Julia's own LLVM has to know an intrinsic.
-   On Julia 1.10 the instructions new in gfx950 failed with "unknown LLVM intrinsic".
+9. **Run the oldest Julia the package supports.** A `ccall("llvm...", llvmcall, ...)` needs an
+   intrinsic that Julia's own LLVM knows: on AMD the instructions new in gfx950 failed on Julia
+   1.10 with "unsupported call to an unknown LLVM intrinsic". CUDA.jl writes the PTX with a
+   separate LLVM 23, and `@typed_ccall` reaches an intrinsic that only that LLVM knows: KA's
+   B200 run called `llvm.nvvm.tcgen05.ld` and `.st` that way on Julia 1.13, whose LLVM 20 lacks
+   them.
 
 ## NVIDIA: CUDA.jl
 
@@ -46,10 +51,11 @@ Every multiply instruction CUDA.jl lacks, with the lowest compute capability tha
 
 | Instruction | A, B → C | M×N×K | From | Do |
 | --- | --- | --- | --- | --- |
-| `wmma` `.satfinite` | S8, U8 → S32 | 16×16×16, 32×8×16, 8×32×16 | sm_72 | add, as a modifier like FP64's `rounding` |
-| `wmma` | S4, U4 → S32 | 8×8×32 | sm_75 | datatype NA |
+| `wmma` `.satfinite` | S8, U8 → S32 | 16×16×16, 32×8×16, 8×32×16 | sm_72 | add (as a flag on the existing row, like FP64's `rounding`) |
+| `wmma` | S4, U4 → S32, with `.satfinite` | 8×8×32 | sm_75 | datatype NA |
 | `wmma` `xor.popc`, `and.popc` | B1 → S32 | 8×8×128 | sm_75, `and` sm_80 | datatype NA |
 | `mma.sync` | FP16 → FP16 or FP32 | 8×8×4 | sm_70 | move |
+| `mma.sync` | FP16, with A or B stored by columns, or with C in FP16 and D in FP32 | 8×8×4 | sm_70 | add |
 | `mma.sync` | FP16 → FP16 or FP32 | 16×8×8 | sm_75 | move |
 | `mma.sync` | FP16 → FP16 or FP32 | 16×8×16 | sm_80 | move |
 | `mma.sync` | BF16 → FP32 | 16×8×8, 16×8×16 | sm_80 | move |
@@ -59,32 +65,64 @@ Every multiply instruction CUDA.jl lacks, with the lowest compute capability tha
 | `mma.sync` | S8, U8 → S32, same sign | 8×8×16 | sm_75 | move |
 | `mma.sync` | S8, U8 → S32, same sign | 16×8×16, 16×8×32 | sm_80 | move |
 | `mma.sync` | S8 with U8, and `.satfinite` | 8×8×16, 16×8×16, 16×8×32 | sm_75, sm_80 | add |
-| `mma.sync` | S4, U4 → S32, with `.satfinite` | 8×8×32, 16×8×32, 16×8×64 | sm_75, sm_80 | datatype NA |
+| `mma.sync` | S4, U4 → S32, same or mixed sign, with `.satfinite` | 8×8×32, 16×8×32, 16×8×64 | sm_75, sm_80 | datatype NA |
 | `mma.sync` `xor.popc`, `and.popc` | B1 → S32 | 8×8×128, 16×8×128, 16×8×256 | sm_75, sm_80 | datatype NA |
 | `mma.sync` | FP8 E4M3, E5M2 → FP32 | 16×8×32 | sm_89 | datatype NA |
-| `mma.sync` | FP8 → FP16 or FP32 | 16×8×16, and FP16 at 16×8×32 | sm_89 or sm_120, PTX notes disagree | datatype NA |
-| `mma.sync` `kind::f8f6f4` | FP8, FP6, FP4 → FP16 or FP32 | 16×8×32 | sm_120a | datatype NA |
-| `mma.sync` block scale | MX FP8, FP6, FP4 → FP32 | 16×8×32, 16×8×64 | sm_120a | datatype NA, and needs the scale factors of A and B as two more inputs |
-| `mma.sp`, `sp::ordered_metadata` | FP16, BF16, sparse A | 16×8×16, 16×8×32 | sm_80 | later: needs the positions of A's nonzeros as one more input |
-| `mma.sp`, `sp::ordered_metadata` | TF32, sparse A | 16×8×8, 16×8×16 | sm_80 | later: needs the positions of A's nonzeros as one more input |
-| `mma.sp`, `sp::ordered_metadata` | S8, U8, sparse A | 16×8×32, 16×8×64 | sm_80 | later: needs the positions of A's nonzeros as one more input |
-| `mma.sp`, `sp::ordered_metadata` | S4, U4, sparse A | 16×8×64, 16×8×128 | sm_80 | datatype NA |
-| `mma.sp`, `sp::ordered_metadata` | FP8, `f8f6f4`, block scale, sparse A | 16×8×64, 16×8×128 | sm_89, sm_120a | datatype NA |
-| `wgmma.mma_async`, also `.sp` | FP16, BF16, TF32, FP8, S8, U8, B1 | 64×N×K, N from 8 to 256 | sm_90a | later: LLVM has no intrinsic, so it can only be written as PTX text |
-| `tcgen05.mma` | FP16, BF16, TF32, FP8, FP6, FP4, S8, U8, block scale, sparse | M of 64 or 128, N up to 256 | sm_100a | later: Julia's LLVM has no intrinsic before version 22. KA writes the FP16 → FP32 form as PTX text itself |
+| `mma.sync` | FP8 E4M3, E5M2 → FP16 or FP32 | 16×8×16, and FP16 at 16×8×32 | sm_89 by the PTX note and LLVM, not assembled | datatype NA |
+| `mma.sync` `kind::f8f6f4` | FP8, FP6, FP4 → FP16 or FP32 | 16×8×32 | sm_120a, sm_120f | datatype NA |
+| `mma.sync` block scale | MX FP8, FP6, FP4 → FP32 | 16×8×32, and FP4 at 16×8×64 | sm_120a, sm_120f | datatype NA, and needs the scale factors of A and B as two more inputs |
+| `wgmma.mma_async` | FP16 → FP16 or FP32, BF16 → FP32 | 64×N×16, N from 8 to 256 | sm_90a | add (as PTX text, LLVM has no function for it) |
+| `wgmma.mma_async` | TF32 → FP32 | 64×N×8, N from 8 to 256 | sm_90a | add (as PTX text, LLVM has no function for it) |
+| `wgmma.mma_async` | S8, U8 → S32, same or mixed sign, with `.satfinite` | 64×N×32, N of 8, 16, 24, 32, then steps of 16 | sm_90a | add (as PTX text, LLVM has no function for it) |
+| `wgmma.mma_async` | FP8 → FP16 or FP32 | 64×N×32, N from 8 to 256 | sm_90a | datatype NA |
+| `wgmma.mma_async` `and.popc` | B1 → S32 | 64×N×256, N of 8, 16, 24, 32, then steps of 16 | sm_90a | datatype NA |
+| `tcgen05.mma` | FP16 → FP32 | M of 64 or 128, N from 8 to 256 | sm_100a, sm_110a | move (KA writes it as PTX text) |
+| `tcgen05.mma` | FP16 → FP16, BF16 → FP32, TF32 → FP32 | M of 64 or 128, N from 8 to 256 | sm_100a, sm_110a | add |
+| `tcgen05.mma` | S8, U8 → S32 | M of 64 or 128, N of 8, 16, 24, 32, then steps of 16 | sm_100a, sm_110a | add |
+| `tcgen05.mma` | FP8, FP6, FP4 → FP16 or FP32 | M of 64 or 128, N from 8 to 256 | sm_100a, sm_110a | datatype NA |
+| `tcgen05.mma` block scale | MX FP8, FP6, FP4 → FP32 | M of 128, N from 8 to 256 | sm_100a, sm_110a | datatype NA, and needs the scale factors of A and B as two more inputs |
 
 `wmma` TF32 16×16×8 and FP64 8×8×4 are on `main` and not yet in a release.
 
-- **Codegen needs no hardware.** Use `CUDA.code_ptx(...; arch=sm"80")` with `@filecheck`, as
-  the `TF32 codegen` test of `test/core/device/intrinsics/wmma.jl` does.
+Future work, not in this task. These are not dense multiplies, so they are not in the table:
+
+- **Sparse multiplies.** `mma.sp` and `mma.sp::ordered_metadata` from sm_80, for FP16, BF16,
+  TF32, S8 and U8 at 16×8 with twice the K of the dense forms, and the sparse forms of
+  `wgmma.mma_async` and `tcgen05.mma`. A is stored without its zeros, which are half of every
+  row, so the call needs their positions as two more inputs: a 32-bit word and a constant.
+- **Fragment loads and stores.** `ldmatrix`, `stmatrix` and `movmatrix`.
+
+[Both in the PR draft's future extensions](draft_pr.md#future-extensions)
+
+Notes on the table:
+
+- **Intrinsics new in LLVM 22.** FP64 at 16×8×K, `tcgen05.mma` and every FP8, FP6 and FP4 form.
+  A `ccall(..., llvmcall, ...)`, as `WMMA` and KA's `mma.sync` code use, fails for them on Julia
+  1.10 to 1.13. Use `@typed_ccall`, as KA does for `tcgen05.ld` and `.st`.
+- **`wgmma.mma_async` and `tcgen05.mma` are more than a table row.** Several warps issue them
+  together, B is read from shared memory, and they need their helper instructions. KA's adapter
+  has those of `tcgen05`: allocation, loads, stores, commit, fences and waits.
+- **`tcgen05.mma` may not need PTX text.** LLVM 22 and later have `llvm.nvvm.tcgen05.mma.shared`
+  and `.tensor`, with the kind, the group and the collector as constants. Nobody has compiled
+  that call from Julia yet. Try it first.
+- **Variants of `tcgen05.mma`.** `cta_group::2` gives M of 128 or 256 and `.ws` gives M of 32,
+  64 or 128. There are also `.disable_output_lane`, `.scale_d` and `.ashift`.
+- **Targets.** The FP16, BF16, TF32 and FP8, FP6, FP4 forms of `tcgen05.mma` also run on the
+  sm_100f and sm_110f families, S8 and U8 do not. For S8 and U8 in `wgmma.mma_async`, PTX gives
+  the largest N as 224 in one place and 256 in another. LLVM differs from PTX twice: it accepts
+  BF16 and TF32 at 16×8×8 from sm_75, and wants sm_80 for B1 at 8×8×128.
+- **Codegen needs an NVIDIA GPU, but not one that has the instruction.** Use
+  `CUDA.code_ptx(...; arch=sm"80")` with `@filecheck`, as the `TF32 codegen` test of
+  `test/core/device/intrinsics/wmma.jl` does, or `launch_or_compile` in the same file, which
+  also assembles the PTX. Both ask for the device.
 - **Device.** Run each instruction on a GPU that has it and mark the rest `compiled`.
 
 ## Intel: oneAPI.jl
 
 Base on oneAPI.jl `main`, which has #815 since `e6b6aa9`. SPIR-V has one instruction: M is
-the length of the result vector, N the sub-group width, K a constant operand, and flags give
+the length of the result vector (a scalar for M = 1), N the sub-group width, K a constant operand, and flags give
 the element types. So a row is input type, accumulator type, flags, K and register types,
-for M in 1, 2, 4 and 8. Derive the mangled `__spirv_SubgroupMatrixMultiplyAccumulateINTEL`
+for M in 1, 2, 4 and 8, the only values IGC accepts. Derive the mangled `__spirv_SubgroupMatrixMultiplyAccumulateINTEL`
 name from the register types.
 [Present wrapper](https://github.com/JuliaGPU/oneAPI.jl/blob/78fb960f28c16f731ab1500978108beddd4785b8/src/device/matrix.jl)
 
@@ -98,27 +136,54 @@ Every `dpas` form oneAPI.jl lacks. It has FP16 → FP32 at 8×16×16 on Xe-HPC o
 | S8, U8 → S32, four sign pairings | 1, 2, 4 or 8 ×16×32 | Xe-HPC | add |
 | TF32 → FP32 | 1, 2, 4 or 8 ×16×8 | Xe-HPC from PVC-XT B0 | add |
 | S4, U4 → S32, four sign pairings | 1, 2, 4 or 8 ×16×64 | Xe-HPC | datatype NA |
-| FP16, BF16, S8, U8 and TF32 forms at sub-group size 32 | 1, 2, 4 or 8 ×16×K | Xe-HPC | later: the Max 1550's IGC 2.11.37 rejects it |
-| FP16, BF16, S8, U8 and TF32 forms on Windows or with the LTS driver | 1, 2, 4 or 8 ×16×K | Xe-HPC | later: the shape query returns `()` |
-| FP16 → FP32 or FP16, BF16 → FP32 or BF16 | 1, 2, 4 or 8 ×16×16 | Xe2, Xe3, Xe3P | later: no device to run |
-| S8, U8 → S32, four sign pairings | 1, 2, 4 or 8 ×16×32 | Xe2, Xe3, Xe3P | later: no device to run |
-| TF32 → FP32 | 1, 2, 4 or 8 ×16×8 | Xe2, Xe3, Xe3P | later: no device to run |
-| FP16 → FP32, BF16 → FP32 | 1, 2, 4 or 8 ×8×16 | Xe-HPG, Arc A-series | NA on PVC Max 1550 |
-| S8, U8 → S32, four sign pairings | 1, 2, 4 or 8 ×8×32 | Xe-HPG, Arc A-series | NA on PVC Max 1550 |
-| S4, U4 → S32, four sign pairings | 1, 2, 4 or 8 ×8×64 | Xe-HPG, Arc A-series | NA on PVC Max 1550, datatype NA |
-| `dpasw` | 2, 4 or 8 ×8×K | Xe-HPG | NA on PVC Max 1550, SPIR-V missing |
-| FP8 E4M3, E5M2 → FP32 or BF16 | 1, 2, 4 or 8 ×16×32 | Xe3P | NA on PVC Max 1550, SPIR-V missing |
-| FP4 → FP32 or BF16 | 1, 2, 4 or 8 ×16×64 | Xe3P | NA on PVC Max 1550, SPIR-V missing |
-| `bdpas`, block scaled | 8×16×K | Xe3P | NA on PVC Max 1550, SPIR-V missing |
-| S2, U2 and mixed integer widths → S32 | K = 32 or 64 | all | SPIR-V missing |
-| M = 3, 5, 6, 7 | | all | IGC rejects them |
+| FP16 → FP32 or FP16, BF16 → FP32 or BF16 | 1, 2, 4 or 8 ×16×16 | Xe2, Xe3, Xe3P | device NA (Xe2, Xe3, Xe3P) |
+| S8, U8 → S32, four sign pairings | 1, 2, 4 or 8 ×16×32 | Xe2, Xe3, Xe3P | device NA (Xe2, Xe3, Xe3P) |
+| TF32 → FP32 | 1, 2, 4 or 8 ×16×8 | Xe2, Xe3, Xe3P | device NA (Xe2, Xe3, Xe3P) |
+| S4, U4 → S32, four sign pairings | 1, 2, 4 or 8 ×16×64 | Xe2, Xe3, Xe3P | device NA (Xe2, Xe3, Xe3P), datatype NA |
+| FP16 → FP32, BF16 → FP32 | 1, 2, 4 or 8 ×8×16 | Xe-HPG, Arc A-series | device NA (Arc A-series) |
+| S8, U8 → S32, four sign pairings | 1, 2, 4 or 8 ×8×32 | Xe-HPG, Arc A-series | device NA (Arc A-series) |
+| S4, U4 → S32, four sign pairings | 1, 2, 4 or 8 ×8×64 | Xe-HPG, Arc A-series | device NA (Arc A-series), datatype NA |
+| `dpasw` | 2, 4 or 8 ×8×K | Xe-HPG, Arc A-series | device NA (Arc A-series), SPIR-V missing |
+| FP8 E4M3, E5M2 → FP32 or BF16 | 1, 2, 4 or 8 ×16×32 | Xe3P | device NA (Xe3P), datatype NA |
+| FP4 → FP32 or BF16 | 1, 2, 4 or 8 ×16×64 | Xe3P, Crescent Island only | device NA (Xe3P), datatype NA |
+| `bdpas`, block scaled FP8, FP4, FP16 or BF16 | 8×16×32, 8×16×64, 8×16×16 | Xe3P | device NA (Xe3P), datatype NA, SPIR-V missing (experimental), and needs the scale factors of A and B as two more inputs |
+| S2, U2 → S32, and mixed widths of 8, 4 and 2 bits | K = 32 or 64 | Xe-HPG, Xe-HPC, Xe2, Xe3 | datatype NA, SPIR-V missing for S2 and U2 |
 
-- **Probe each row in its own subprocess** before adding it to `subgroup_matrix_shapes`.
-  IGC can end the process on a form it rejects (intel/intel-graphics-compiler#452).
-- **No cross-compilation.** IGC compiles for the device present. The codegen layer is the
-  SPIR-V of both emitters, as `test/device/matrix.jl` checks it, and `dpas` in the driver's
-  assembly on the Max 1550.
-- **The shape query offers a row only on devices that ran it.** That is the Max 1550.
+- **Limits of the setup.** oneAPI.jl offers a form only on Linux, with its `ONEAPI_LTS` switch
+  off, on Xe-HPC, with compute runtime build 33578 or later, in a kernel launched with
+  `sub_group_size = 16`. The 32-lane layout, for M of 2, 4 or 8, needs IGC 2.19.0 or later, and
+  the Max 1550's system driver has 2.11.37.
+  [Conditions](https://github.com/JuliaGPU/oneAPI.jl/blob/ac2978b/src/compiler/compilation.jl)
+- **TF32 needs a Max 1550 of revision B0 or later.** It qualifies if the device lists the OpenCL
+  extension `cl_intel_subgroup_matrix_multiply_accumulate_tf32`, or if the low six bits of
+  `oneL0.ip_version(dev)` are 5, 6 or 7. Check before adding the row.
+- **A form IGC rejects is a build error.** The process exit of
+  intel/intel-graphics-compiler#452 needs a module that declares an extension IGC disallows on
+  the device, which no `add` row does on the Max 1550.
+- **Codegen.** The SPIR-V of both emitters, as `test/device/matrix.jl` checks it, and `dpas` in
+  the driver's assembly on the Max 1550. For a device that is not present, `ocloc` from NEO_jll
+  compiles a SPIR-V module for a named device and prints the assembly, as IGC's own tests do:
+  `ocloc compile -spirv_input -file k.spv -device pvc -options " -igc_opts 'DumpVISAASMToConsole=1'"`.
+  oneAPI.jl does not call it and nobody has tried it here. Not in this task: the `device NA`
+  rows stay as they are.
+- **The shape query offers a row only on devices that ran it.** That is the Max 1550. From
+  compute runtime 26.48, Level Zero reports the supported forms itself
+  (`ZE_extension_device_compute_dotproduct_ext_properties`).
+
+## Sources
+
+Read on 2026-12-18.
+[PTX ISA 9.5](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html) ·
+[LLVM 23.1.2 intrinsics](https://github.com/llvm/llvm-project/blob/llvmorg-23.1.2/llvm/include/llvm/IR/IntrinsicsNVVM.td) ·
+[LLVM 23.1.2 targets](https://github.com/llvm/llvm-project/blob/llvmorg-23.1.2/llvm/lib/Target/NVPTX/NVPTXIntrinsics.td) ·
+[CUDA.jl `wmma.jl`](https://github.com/JuliaGPU/CUDA.jl/blob/b4a8d06/CUDACore/src/device/intrinsics/wmma.jl) ·
+[SPIR-V extensions](https://github.com/KhronosGroup/SPIRV-Registry/tree/737b9f2/extensions/INTEL) ·
+[IGC `dpas` lowering](https://github.com/intel/intel-graphics-compiler/blob/35eacce/IGC/Compiler/Optimizer/OpenCLPasses/SpvSubgroupMMAResolution/SpvSubgroupMMAResolution.cpp) ·
+[the same in the Max 1550's driver](https://github.com/intel/intel-graphics-compiler/blob/v2.11.37/IGC/Compiler/Optimizer/OpenCLPasses/SpvSubgroupMMAResolution/SpvSubgroupMMAResolution.cpp) ·
+[IGC platforms](https://github.com/intel/intel-graphics-compiler/blob/35eacce/documentation/igc/supported-spirv-extensions.md) ·
+[TF32 condition](https://github.com/intel/compute-runtime/blob/45906dd/shared/source/xe_hpc_core/enable_compiler_product_helper_pvc.cpp) ·
+[`ocloc`](https://github.com/intel/compute-runtime/blob/45906dd/shared/offline_compiler/source/offline_compiler.cpp) ·
+[oneAPI.jl shape query](https://github.com/JuliaGPU/oneAPI.jl/blob/ac2978b/src/compiler/compilation.jl)
 
 ## Report
 

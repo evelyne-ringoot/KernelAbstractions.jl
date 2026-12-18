@@ -341,6 +341,9 @@ The branch is on KernelInterface 0.4 and does not load with the released backend
 - **NVIDIA fragment loads and stores.** `ldmatrix`, `stmatrix` and `movmatrix` load, store and
   transpose an `mma.sync` fragment for a whole warp. LLVM has the intrinsics. Neither CUDA.jl
   nor this PR uses them.
+- **Sparse multiplies.** NVIDIA's `mma.sp` and the sparse forms of `wgmma` and `tcgen05.mma`
+  take A without its zeros, which are half of every row, and the positions of the kept values
+  as extra inputs. AMD's `smfmac` is sparse as well. No backend package wraps them.
 - **More AMD instructions.** The adapter calls three MFMA instructions, and better performance
   needs more: MI350X has 16×16×32 for FP16 and BF16, twice the K per instruction. A fork branch
   of AMDGPU.jl wraps 32 dense MFMA instructions, each run on hardware. Neither AMDGPU.jl nor
@@ -391,8 +394,8 @@ later is the alternative. The original proposal has its hooks.
 ## Instruction coverage of the backend packages
 
 Matrix instructions that exist, what each Julia package wraps and what this PR registers. The NVIDIA and Intel
-rows were read from vendor documentation, LLVM and the package sources on 2026-12-17 and were not run.
-[Every NVIDIA and Intel instruction](intel_nvidia_matrix_instructions.md) · [What to wrap next](brief_backend_instructions.md)
+rows were read from vendor documentation, LLVM and the package sources, last checked on 2026-12-18, and were not run.
+[Every instruction still to wrap, with sources](brief_backend_instructions.md)
 
 | Vendor | Instructions | Hardware | Julia package | This PR |
 |---|---|---|---|---|
@@ -408,8 +411,9 @@ rows were read from vendor documentation, LLVM and the package sources on 2026-1
 | Intel | `dpas` FP16 → FP32 at 1, 2 or 4 rows, FP16 → FP16 | Xe-HPC and later | missing | not registered |
 | Intel | `dpas` BF16, 8-bit and 4-bit integers, TF32 | Xe-HPG without TF32, Xe-HPC and later | missing | not registered |
 | Intel | every `dpas` form on Arc A-series (8 lanes) and on Xe2, Xe3 (16 lanes) | Xe-HPG, Xe2, Xe3 | missing: the shape query admits Xe-HPC only | not registered |
-| Intel | FP8, FP4, block-scaled `bdpas`, `dpasw` | Xe3P, Xe-HPG | NA on PVC Max 1550, SPIR-V missing | not registered |
-| Intel | `dpas` 2-bit integers and mixed integer widths | all | SPIR-V missing | not registered |
+| Intel | `dpas` FP8 and FP4, block-scaled `bdpas` | Xe3P | missing: device NA, datatype NA | not registered |
+| Intel | `dpasw` | Xe-HPG | missing: device NA, SPIR-V missing | not registered |
+| Intel | `dpas` 2-bit integers and mixed integer widths | Xe-HPG, Xe-HPC, Xe2, Xe3 | missing: datatype NA, SPIR-V missing for 2-bit | not registered |
 | AMD | MFMA FP16 and BF16 at 16×16×16, FP32 at 16×16×4 | gfx90a, gfx942, gfx950 | AMDGPU.jl#1284 | registered |
 | AMD | 29 further dense MFMA: 32×32 tiles, K = 32 on gfx950, 8-bit integers, FP64, XF32, multi-block forms | gfx90a, gfx942, gfx950 | missing; wrapped on [a fork branch](https://github.com/evelyne-ringoot/AMDGPU.jl/tree/er/mfma-cdna-extensions), each run on MI210, MI250, MI300X or MI350X | not registered, [future work](#future-extensions) |
 | AMD | MFMA FP8, scaled FP8/FP6/FP4, sparse `smfmac` | gfx942, gfx950 | missing | not registered |
