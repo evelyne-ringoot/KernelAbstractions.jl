@@ -108,9 +108,8 @@ The public kernel's assembly shows the instruction on every device that ran: `mm
 - **What the suite covers.** Seeded C, clipped edges, all eight placements of A, B and C in global
   or shared memory, and aligned views inside NaN-filled parents.
 - **AMD software path.** The four MI devices passed 123 checks with it, on KernelInterface 0.4.
-- **Package suite.** With #990 merged, 2,997 CPU back-end checks pass on Julia 1.13.4 after the
-  rebase onto `main`, and the docs build passed on Julia 1.13.3. Without it, 2,959 passed before
-  the rebase.
+- **Package suite.** 2,959 CPU back-end checks pass on Julia 1.13.3, after the rebase onto `main`.
+  With #990 merged, 2,997 pass on Julia 1.13.4 and the docs build passed on Julia 1.13.3.
 - **Exact results.** On Max 1550, 115 combinations of workgroup, tile and factor matched the
   CPU at 4096². On B200, per-element counters confirmed one read and one write of C across 16
   user-selected panels, and no access for an empty K. PoCL's software selection matched the
@@ -225,8 +224,9 @@ per Xe-core times 64 Xe-cores and 1.6 GHz. One MI250 die is half the card.
 - **H100 and RTX 4060.** Not run and not timed. [H100 handoff](brief_h100.md)
 - **RTX PRO 6000.** Needs a rerun of the suite: it passed 196 checks before the last view checks
   were added.
-- **This tree.** Nothing has run the branch as it is now, rebased onto `main` and without #990:
-  no device and no CPU suite. Each result is from before the rebase or from the tree with #990.
+- **This tree.** No GPU has run the branch as it is now, rebased onto `main` and without #990.
+  Each device result is from before the rebase or from the tree with #990. The docs build has
+  not run on it either.
 - **KernelInterface 0.5.** NVIDIA and MI300X have run only on 0.4. The MI300X run is queued.
 - **RDNA 3.** Compiled for gfx1100, never run.
 - **Upstream.** #990 is open, and the oneAPI.jl and AMDGPU.jl PRs are merged but not released.
