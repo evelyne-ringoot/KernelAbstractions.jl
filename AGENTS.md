@@ -13,3 +13,9 @@ and GPU runs on that cluster, and record the results in the [PR draft](draft_pr.
 
 To add matrix instructions to CUDA.jl or oneAPI.jl, follow the
 [instruction brief](brief_backend_instructions.md).
+
+# Branch history
+
+`er/tensorcores_intel` was rebased onto `main` at `1a27f98` on 2026-12-18. In a clone from before
+that, run `git fetch` and `git reset --hard origin/er/tensorcores_intel`. To keep unpushed commits,
+run `git rebase --onto origin/er/tensorcores_intel 8de06e7` instead. Do not merge the two histories.

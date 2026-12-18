@@ -26,9 +26,9 @@ be included. No KA code changes in this task.
 6. **No support check in the wrapper.** The table carries the targets. Measure what selecting
    an absent instruction does, one subprocess per case, and document it. On AMD the kernel
    fails to compile.
-7. **Leave out, and list with the reason,** what needs an element type the package lacks or
-   extra operands. Search the General registry before writing that Julia has no such type:
-   Microfloats.jl and DLFP8Types.jl define FP8, FP6 and FP4. Ask before adding a dependency.
+7. **Leave out, and list with the reason.** `datatype NA` means that neither Julia nor the
+   package has the element type. Search the General registry before writing that: Microfloats.jl
+   and DLFP8Types.jl define FP8, FP6 and FP4. Ask before adding a dependency.
 8. **Report per instruction and target** `run`, `compiled` or `–`. Check that the device test
    count is the one the table predicts, so nothing was skipped. Claim hardware only for what
    ran: AMD's branch excludes MI100, because none was available.
@@ -42,13 +42,13 @@ CUDA.jl has no `mma.sync` wrapper: KA calls `llvm.nvvm.mma.*` itself, with the r
 packing and lane maps of the rows marked "move". Put those in a module beside `WMMA` as a
 table, then add the rows marked "add". [KA's CUDA adapter](ext/CUDACoreExt.jl)
 
-Every instruction CUDA.jl lacks, with the lowest compute capability that has it:
+Every multiply instruction CUDA.jl lacks, with the lowest compute capability that has it:
 
 | Instruction | A, B → C | M×N×K | From | Do |
 | --- | --- | --- | --- | --- |
 | `wmma` `.satfinite` | S8, U8 → S32 | 16×16×16, 32×8×16, 8×32×16 | sm_72 | add, as a modifier like FP64's `rounding` |
-| `wmma` | S4, U4 → S32 | 8×8×32 | sm_75 | later: 4-bit element type |
-| `wmma` `xor.popc`, `and.popc` | B1 → S32 | 8×8×128 | sm_75, `and` sm_80 | later: 1-bit element type |
+| `wmma` | S4, U4 → S32 | 8×8×32 | sm_75 | datatype NA |
+| `wmma` `xor.popc`, `and.popc` | B1 → S32 | 8×8×128 | sm_75, `and` sm_80 | datatype NA |
 | `mma.sync` | FP16 → FP16 or FP32 | 8×8×4 | sm_70 | move |
 | `mma.sync` | FP16 → FP16 or FP32 | 16×8×8 | sm_75 | move |
 | `mma.sync` | FP16 → FP16 or FP32 | 16×8×16 | sm_80 | move |
@@ -58,20 +58,20 @@ Every instruction CUDA.jl lacks, with the lowest compute capability that has it:
 | `mma.sync` | FP64 → FP64 | 16×8×4, 16×8×8, 16×8×16 | sm_90 | add |
 | `mma.sync` | S8, U8 → S32, same sign | 8×8×16 | sm_75 | move |
 | `mma.sync` | S8, U8 → S32, same sign | 16×8×16, 16×8×32 | sm_80 | move |
-| `mma.sync` | S8 with U8, and `.satfinite` | the three shapes above | sm_75, sm_80 | add |
-| `mma.sync` | S4, U4 → S32, with `.satfinite` | 8×8×32, 16×8×32, 16×8×64 | sm_75, sm_80 | later: 4-bit element type |
-| `mma.sync` `xor.popc`, `and.popc` | B1 → S32 | 8×8×128, 16×8×128, 16×8×256 | sm_75, sm_80 | later: 1-bit element type |
-| `mma.sync` | FP8 E4M3, E5M2 → FP32 | 16×8×32 | sm_89 | later: FP8 element type |
-| `mma.sync` | FP8 → FP16 or FP32 | 16×8×16, and FP16 at 16×8×32 | sm_89 or sm_120, PTX notes disagree | later: FP8 element type |
-| `mma.sync` `kind::f8f6f4` | FP8, FP6, FP4 → FP16 or FP32 | 16×8×32 | sm_120a | later: element types |
-| `mma.sync` block scale | MX FP8, FP6, FP4 → FP32 | 16×8×32, 16×8×64 | sm_120a | later: scale operands |
-| `mma.sp`, `sp::ordered_metadata` | FP16, BF16 | 16×8×16, 16×8×32 | sm_80 | later: metadata operand |
-| same | TF32 | 16×8×8, 16×8×16 | sm_80 | later |
-| same | S8, U8 and S4, U4 | 16×8×32, 16×8×64 and 16×8×64, 16×8×128 | sm_80 | later |
-| same | FP8, `f8f6f4`, block scale | 16×8×64, 16×8×128 | sm_89, sm_120a | later |
-| `ldmatrix`, `stmatrix`, `movmatrix` | fragment loads and stores | | sm_75, sm_90 | later: not a multiply |
-| `wgmma.mma_async`, also `.sp` | FP16, BF16, TF32, FP8, S8, U8, B1 | 64×N×K, N from 8 to 256 | sm_90a | later: no LLVM intrinsic, inline PTX only |
-| `tcgen05.mma` | FP16, BF16, TF32, FP8, FP6, FP4, S8, U8, block scale, sparse | M of 64 or 128, N up to 256 | sm_100a | later: KA issues `kind::f16` as inline PTX |
+| `mma.sync` | S8 with U8, and `.satfinite` | 8×8×16, 16×8×16, 16×8×32 | sm_75, sm_80 | add |
+| `mma.sync` | S4, U4 → S32, with `.satfinite` | 8×8×32, 16×8×32, 16×8×64 | sm_75, sm_80 | datatype NA |
+| `mma.sync` `xor.popc`, `and.popc` | B1 → S32 | 8×8×128, 16×8×128, 16×8×256 | sm_75, sm_80 | datatype NA |
+| `mma.sync` | FP8 E4M3, E5M2 → FP32 | 16×8×32 | sm_89 | datatype NA |
+| `mma.sync` | FP8 → FP16 or FP32 | 16×8×16, and FP16 at 16×8×32 | sm_89 or sm_120, PTX notes disagree | datatype NA |
+| `mma.sync` `kind::f8f6f4` | FP8, FP6, FP4 → FP16 or FP32 | 16×8×32 | sm_120a | datatype NA |
+| `mma.sync` block scale | MX FP8, FP6, FP4 → FP32 | 16×8×32, 16×8×64 | sm_120a | datatype NA, and needs the scale factors of A and B as two more inputs |
+| `mma.sp`, `sp::ordered_metadata` | FP16, BF16, sparse A | 16×8×16, 16×8×32 | sm_80 | later: needs the positions of A's nonzeros as one more input |
+| `mma.sp`, `sp::ordered_metadata` | TF32, sparse A | 16×8×8, 16×8×16 | sm_80 | later: needs the positions of A's nonzeros as one more input |
+| `mma.sp`, `sp::ordered_metadata` | S8, U8, sparse A | 16×8×32, 16×8×64 | sm_80 | later: needs the positions of A's nonzeros as one more input |
+| `mma.sp`, `sp::ordered_metadata` | S4, U4, sparse A | 16×8×64, 16×8×128 | sm_80 | datatype NA |
+| `mma.sp`, `sp::ordered_metadata` | FP8, `f8f6f4`, block scale, sparse A | 16×8×64, 16×8×128 | sm_89, sm_120a | datatype NA |
+| `wgmma.mma_async`, also `.sp` | FP16, BF16, TF32, FP8, S8, U8, B1 | 64×N×K, N from 8 to 256 | sm_90a | later: LLVM has no intrinsic, so it can only be written as PTX text |
+| `tcgen05.mma` | FP16, BF16, TF32, FP8, FP6, FP4, S8, U8, block scale, sparse | M of 64 or 128, N up to 256 | sm_100a | later: Julia's LLVM has no intrinsic before version 22. KA writes the FP16 → FP32 form as PTX text itself |
 
 `wmma` TF32 16×16×8 and FP64 8×8×4 are on `main` and not yet in a release.
 
@@ -97,17 +97,21 @@ Every `dpas` form oneAPI.jl lacks. It has FP16 → FP32 at 8×16×16 on Xe-HPC o
 | BF16 → FP32, BF16 → BF16 | 1, 2, 4 or 8 ×16×16 | Xe-HPC | add |
 | S8, U8 → S32, four sign pairings | 1, 2, 4 or 8 ×16×32 | Xe-HPC | add |
 | TF32 → FP32 | 1, 2, 4 or 8 ×16×8 | Xe-HPC from PVC-XT B0 | add |
-| S4, U4 → S32, four sign pairings | 1, 2, 4 or 8 ×16×64 | Xe-HPC | later: 4-bit element type |
-| the rows above, without TF32 and FP16 → FP16 | N = 8 | Xe-HPG, Arc A-series | later: no device to run |
-| the rows above | N = 16 | Xe2, Xe3, Xe3P | later: no device to run |
-| the rows above at sub-group size 32 | M×16×K | Xe-HPC and later | later: the Max 1550's IGC 2.11.37 rejects it |
-| any row on Windows or the LTS driver | | | later: the shape query returns `()` |
-| FP8 E4M3, E5M2 → FP32 or BF16 | 1, 2, 4 or 8 ×16×32 | Xe3P | not reachable: flags missing from LLVM's SPIR-V back end |
-| FP4 → FP32 or BF16 | 1, 2, 4 or 8 ×16×64 | Xe3P | not reachable: same |
-| `bdpas`, block scaled | 8×16×K | Xe3P | not reachable: no published SPIR-V extension |
-| S2, U2 and mixed integer widths → S32 | K = 32 or 64 | all | not reachable: no SPIR-V flag |
-| `dpasw` | 2, 4 or 8 ×8×K | Xe-HPG | not reachable: no SPIR-V instruction |
-| M = 3, 5, 6, 7 | | all | not reachable: IGC rejects them |
+| S4, U4 → S32, four sign pairings | 1, 2, 4 or 8 ×16×64 | Xe-HPC | datatype NA |
+| FP16, BF16, S8, U8 and TF32 forms at sub-group size 32 | 1, 2, 4 or 8 ×16×K | Xe-HPC | later: the Max 1550's IGC 2.11.37 rejects it |
+| FP16, BF16, S8, U8 and TF32 forms on Windows or with the LTS driver | 1, 2, 4 or 8 ×16×K | Xe-HPC | later: the shape query returns `()` |
+| FP16 → FP32 or FP16, BF16 → FP32 or BF16 | 1, 2, 4 or 8 ×16×16 | Xe2, Xe3, Xe3P | later: no device to run |
+| S8, U8 → S32, four sign pairings | 1, 2, 4 or 8 ×16×32 | Xe2, Xe3, Xe3P | later: no device to run |
+| TF32 → FP32 | 1, 2, 4 or 8 ×16×8 | Xe2, Xe3, Xe3P | later: no device to run |
+| FP16 → FP32, BF16 → FP32 | 1, 2, 4 or 8 ×8×16 | Xe-HPG, Arc A-series | NA on PVC Max 1550 |
+| S8, U8 → S32, four sign pairings | 1, 2, 4 or 8 ×8×32 | Xe-HPG, Arc A-series | NA on PVC Max 1550 |
+| S4, U4 → S32, four sign pairings | 1, 2, 4 or 8 ×8×64 | Xe-HPG, Arc A-series | NA on PVC Max 1550, datatype NA |
+| `dpasw` | 2, 4 or 8 ×8×K | Xe-HPG | NA on PVC Max 1550, SPIR-V missing |
+| FP8 E4M3, E5M2 → FP32 or BF16 | 1, 2, 4 or 8 ×16×32 | Xe3P | NA on PVC Max 1550, SPIR-V missing |
+| FP4 → FP32 or BF16 | 1, 2, 4 or 8 ×16×64 | Xe3P | NA on PVC Max 1550, SPIR-V missing |
+| `bdpas`, block scaled | 8×16×K | Xe3P | NA on PVC Max 1550, SPIR-V missing |
+| S2, U2 and mixed integer widths → S32 | K = 32 or 64 | all | SPIR-V missing |
+| M = 3, 5, 6, 7 | | all | IGC rejects them |
 
 - **Probe each row in its own subprocess** before adding it to `subgroup_matrix_shapes`.
   IGC can end the process on a form it rejects (intel/intel-graphics-compiler#452).

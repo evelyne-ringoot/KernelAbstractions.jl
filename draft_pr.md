@@ -96,6 +96,7 @@ on Ampere through Hopper. AMD supports RDNA3 WMMA and MI200/MI300/MI350 MFMA.
 ### Testing
 
 Julia 1.13.3 passed the package suite (2,997 CPU back-end checks) and the docs build at `f871fd5`.
+Julia 1.13.4 passed the suite again at `53c332b`, after the rebase onto `main`.
 The resident API passed 127 workgroup checks on PoCL, 134 on Max 1550 and 289 on B200, covering seeded
 edges, all eight memory placements and aligned views inside NaN-filled parents. RTX PRO passed 196
 before those three view checks and the whole-block reads were added, so it needs a rerun.
@@ -116,7 +117,8 @@ inputs with the seeded product exact. All used Julia 1.13.4 and AMDGPU.jl 2.13.1
 passed again on the PR's `faef774` unchanged. With the software path the
 same devices passed 123. On the KernelInterface 0.5 stack of this branch at `77ffab3`, MI210, MI250 and MI350X
 each passed the 138 workgroup checks and the ROCm CI target again, with `v_mfma_` and the exact seeded product
-for the three input types. MI300X is queued for it. No RDNA 3 card has run. MI100 (`gfx908`) is excluded: it takes the software
+for the three input types. MI210 and MI350X passed both again after the rebase, at `53c332b`.
+MI300X is queued for it. No RDNA 3 card has run. MI100 (`gfx908`) is excluded: it takes the software
 path, and none was available to run MFMA on. The earlier Ada reproducer
 passed all 1,280 cases on RTX PRO with `ptxas` 13.5.37.
 [AMD hardware handoff](brief_hardware_agents.md) · [Original compiler report](https://github.com/evelyne-ringoot/KernelAbstractions.jl/blob/6c53d05a0ab50d8a410f06a23dbfe2072fbeb0c8/draft_ptxas_issue.md)
@@ -195,7 +197,7 @@ else from it. No NVIDIA GPU has run this branch on it. [H100 handoff](brief_h100
 | Whole package tree, uncompressed | 0.927 MiB (948.9 KiB) | 1.099 MiB (1,125.5 KiB) | +18.61% |
 | KA precompile cache on CPU (`.ji` + `.so`) | 20.93 MiB | 21.69 MiB | +3.59% |
 
-The base is this branch's merge-base with `main` plus [#990](#dependencies), so the table shows this PR's own cost.
+The base is `main` at `5f610a0`, this branch's merge-base before the rebase, plus [#990](#dependencies), so the table shows this PR's own cost.
 Source counts include comments and blank lines in `src/`, `ext/` and `lib/KernelInterface/src/`.
 Of 1,222 net new lines, 802 are in core and 420 in backend extensions (328 CUDA, 57 AMD, 35 Intel).
 The whole tree also counts tests, examples, docs and repository files, excluding Git metadata and ignored builds.
@@ -242,6 +244,9 @@ Give the local callable a different name.
 ## Future extensions
 
 - **Hopper.** `wgmma` needs four-warp participation, shared descriptors and completion.
+- **NVIDIA fragment loads and stores.** `ldmatrix` (sm_75) loads and `stmatrix` (sm_90) stores an
+  `mma.sync` fragment in shared memory for the whole warp, and `movmatrix` transposes one in
+  registers. LLVM has intrinsics for all three. Neither CUDA.jl nor this PR uses them.
 - **Metal.** Apple GPUs run MXU kernels in software today. [Integration with Metal](#integration-with-metal)
 - **OpenCL.** Generic OpenCL needs a verified Julia/driver path. Query `cl_khr_cooperative_matrix`
   shapes/types/saturation, request subgroup width, carry opaque fragments through Julia/LLVM and
@@ -251,7 +256,8 @@ Give the local callable a different name.
   16×16×16 and FP32 at 16×16×4. Better performance needs more of them. MI350X adds 16×16×32 for
   FP16 and BF16, which multiplies twice the K in one instruction, and every MI device has 32×32
   tiles, FP64 and 8-bit integers. A fork branch of AMDGPU.jl wraps 32 dense MFMA instructions,
-  each run on MI210, MI250, MI300X or MI350X. Neither AMDGPU.jl nor this PR has them yet.
+  each run on MI210, MI250, MI300X or MI350X. It is based on AMDGPU.jl `main`, and this PR's adapter and
+  suite pass on it unchanged. Neither AMDGPU.jl nor this PR has them yet.
   [AMDGPU.jl fork branch](https://github.com/evelyne-ringoot/AMDGPU.jl/tree/er/mfma-cdna-extensions) ·
   [Its test report](https://github.com/evelyne-ringoot/AMDGPU.jl/blob/er/mfma-cdna-extensions/MFMA_CDNA_TEST_REPORT.md) ·
   [Instruction coverage](#instruction-coverage-of-the-backend-packages)
@@ -354,7 +360,9 @@ A factor counts native fragments: 16×8 outputs on NVIDIA, 8×32 on Max 1550 and
   MI350X has an instruction for 32. [More AMD instructions](#future-extensions)
 
 **Software and revisions.** The Max 1550, MI210, MI250 and MI350X have run since this branch moved to
-KernelInterface 0.5. The NVIDIA and MI300X numbers are from KernelInterface 0.4.
+KernelInterface 0.5. The NVIDIA and MI300X numbers are from KernelInterface 0.4. On 2026-12-18 the branch
+was rebased onto `main` at `1a27f98`. The revisions in this draft are from before that, and no file of
+this PR changed in it.
 [Dependencies](#dependencies)
 
 | GPU | Software | KA revision |
@@ -366,9 +374,7 @@ KernelInterface 0.5. The NVIDIA and MI300X numbers are from KernelInterface 0.4.
 | MI300X | Julia 1.13.4, AMDGPU.jl 2.13.1 (#1284 at `5df55af` plus the BF16 and FP32 methods it has since gained), GPUCompiler 2.29.0, AMDGPU.jl's downloaded ROCm 10.2.1 with HIP 7.17 and rocBLAS 5.8.0 | `0dc14c8` with the corrected device match, 2026-12-15 |
 
 One Level Zero device is one of the Max 1550's two stacks: 64 Xe-cores with 512 XMX engines. One
-MI250 device is one of the card's two dies. On KernelInterface 0.4 the same day, MI350X ran the tensor kernel in
-32.9 µs at 512² and 46.9 µs at 1024², against 37.8 and 52.0 µs now. At 2048² and 4096² it measured the same
-within 4%. The cause is not known. MI300X measured within 2% of its rows again on
+MI250 device is one of the card's two dies. MI300X measured within 2% of its rows again on
 `faef774`. On NVIDIA run
 `julia --project=/path/to/cuda-env examples/tensor_matmul_benchmark.jl dense` in an environment with
 this KA checkout, CUDACore and cuBLAS. That mode calls cuBLAS and does not cover oneAPI or AMDGPU
@@ -426,10 +432,12 @@ peak. The vendor GEMM and the tensor kernel are compared with the dense FP16 ten
   45.80 TFLOP/s on Max 1550, where the FP32 peaks are 75 and 26.2 TFLOP/s.
 - **FP32 vendor GEMMs.** oneMKL reaches 97% of the Max 1550's FP32 peak at 4096². rocBLAS runs
   FP32 MFMA, whose peak on MI210 is 45.3 TFLOP/s.
-- **KernelInterface 0.5 at small sizes.** Only the Max 1550 rows include it. With #990, constructing
-  a kernel whose workgroup size is a run-time value takes 8.4 µs instead of 0.9 µs, for ordinary
-  kernels too. The example constructs its kernel on every call: 512² went from 120 to 130 µs
-  and 1024² from 193 to 199 µs. From 2048² the timings stay within the spread between runs.
+- **KernelInterface 0.5 at small sizes.** The Max 1550, MI210, MI250 and MI350X rows include it.
+  With #990, constructing a kernel whose workgroup size is a run-time value takes 8.4 µs instead of
+  0.9 µs, for ordinary kernels too. The example constructs its kernel on every call: on Max 1550
+  512² went from 120 to 130 µs and 1024² from 193 to 199 µs. MI350X moved by a similar amount the
+  same day, from 32.9 to 37.8 µs and from 46.9 to 52.0 µs. From 2048² the timings stay within the
+  spread between runs.
   [Dependencies](#dependencies)
 
 ### Peak rates
@@ -480,7 +488,8 @@ rows were read from vendor documentation, LLVM and the package sources on 2026-1
 | Intel | `dpas` FP16 → FP32 at 1, 2 or 4 rows, FP16 → FP16 | Xe-HPC and later | missing | not registered |
 | Intel | `dpas` BF16, 8-bit and 4-bit integers, TF32 | Xe-HPG without TF32, Xe-HPC and later | missing | not registered |
 | Intel | every `dpas` form on Arc A-series (8 lanes) and on Xe2, Xe3 (16 lanes) | Xe-HPG, Xe2, Xe3 | missing: the shape query admits Xe-HPC only | not registered |
-| Intel | FP8, FP4, block-scaled `bdpas`, `dpasw`, 2-bit integers | Xe3P, Xe-HPG | not reachable: no SPIR-V encoding on oneAPI.jl's compiler path | not registered |
+| Intel | FP8, FP4, block-scaled `bdpas`, `dpasw` | Xe3P, Xe-HPG | NA on PVC Max 1550, SPIR-V missing | not registered |
+| Intel | `dpas` 2-bit integers and mixed integer widths | all | SPIR-V missing | not registered |
 | AMD | MFMA FP16 and BF16 at 16×16×16, FP32 at 16×16×4 | gfx90a, gfx942, gfx950 | AMDGPU.jl#1284 | registered |
 | AMD | 29 further dense MFMA: 32×32 tiles, K = 32 on gfx950, 8-bit integers, FP64, XF32, multi-block forms | gfx90a, gfx942, gfx950 | missing; wrapped on [a fork branch](https://github.com/evelyne-ringoot/AMDGPU.jl/tree/er/mfma-cdna-extensions), each run on MI210, MI250, MI300X or MI350X | not registered, [future work](#future-extensions) |
 | AMD | MFMA FP8, scaled FP8/FP6/FP4, sparse `smfmac` | gfx942, gfx950 | missing | not registered |
