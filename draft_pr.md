@@ -137,8 +137,8 @@ FP16 tensor peak.
 <tr><td>4096×4096</td><td align="right">422.9</td><td align="right">22,645.0</td><td align="right">1,352.7</td><td align="right">69.5</td><td align="right">5.1</td><td align="right">21.7</td></tr>
 <tr><td rowspan="2">B200</td><td rowspan="2" align="right">75</td><td rowspan="2" align="right">2,250</td><td>512×512</td><td align="right">19.1</td><td align="right">52.8</td><td align="right">24.2</td><td align="right">0.62</td><td align="right">6.8</td><td align="right">0.49</td></tr>
 <tr><td>4096×4096</td><td align="right">157.7</td><td align="right">19,633.7</td><td align="right">567.1</td><td align="right">38.7</td><td align="right">9.3</td><td align="right">10.8</td></tr>
-<tr><td rowspan="2">Max 1550, one stack</td><td rowspan="2" align="right">26.2</td><td rowspan="2" align="right">419.4</td><td>512×512</td><td align="right">57.9</td><td align="right">151.4</td><td align="right">130.2</td><td align="right">1.1</td><td align="right">6.8</td><td align="right">0.49</td></tr>
-<tr><td>4096×4096</td><td align="right">5,397.4</td><td align="right">72,750.7</td><td align="right">3,000.6</td><td align="right">6.1</td><td align="right">7.2</td><td align="right">10.9</td></tr>
+<tr><td rowspan="2">Max 1550, one stack</td><td rowspan="2" align="right">26.2</td><td rowspan="2" align="right">419.4</td><td>512×512</td><td align="right">58.4</td><td align="right">153.3</td><td align="right">120.7</td><td align="right">1.1</td><td align="right">6.7</td><td align="right">0.53</td></tr>
+<tr><td>4096×4096</td><td align="right">5,419.9</td><td align="right">72,725.7</td><td align="right">2,992.3</td><td align="right">6.0</td><td align="right">7.2</td><td align="right">11.0</td></tr>
 <tr><td rowspan="2">MI210</td><td rowspan="2" align="right">22.6</td><td rowspan="2" align="right">181.0</td><td>512×512</td><td align="right">45.0</td><td align="right">92.7</td><td align="right">79.5</td><td align="right">3.3</td><td align="right">12.8</td><td align="right">1.9</td></tr>
 <tr><td>4096×4096</td><td align="right">3,564.1</td><td align="right">37,576.6</td><td align="right">3,673.1</td><td align="right">21.3</td><td align="right">16.2</td><td align="right">20.7</td></tr>
 <tr><td rowspan="2">MI250, one die</td><td rowspan="2" align="right">22.6</td><td rowspan="2" align="right">181.0</td><td>512×512</td><td align="right">44.1</td><td align="right">98.0</td><td align="right">75.3</td><td align="right">3.4</td><td align="right">12.1</td><td align="right">2.0</td></tr>
@@ -151,13 +151,13 @@ FP16 tensor peak.
 </table>
 
 - **Above the FP32 peak.** At 4096² the tensor kernel reaches 242 TFLOP/s on B200 and
-  45.80 TFLOP/s on Max 1550, where the FP32 peaks are 75 and 26.2 TFLOP/s.
+  45.93 TFLOP/s on Max 1550, where the FP32 peaks are 75 and 26.2 TFLOP/s.
 - **FP32 vendor GEMMs.** oneMKL reaches 97% of the Max 1550's FP32 peak at 4096². rocBLAS runs
   FP32 MFMA, whose peak on MI210 is 45.3 TFLOP/s.
 - **KernelInterface 0.5 at 512².** With #990, constructing a kernel whose workgroup size is a
   run-time value takes 8.4 µs instead of 0.9 µs, and the example constructs its kernel on every
-  call. On Max 1550 and MI350X the 512² rows rose by 5 to 10 µs. With the oneAPI.jl edit on
-  0.4 instead, Max 1550 took 119.5 µs at 512² and 3,031.7 µs at 4096².
+  call. The MI210, MI250 and MI350X rows were measured on 0.5 and include it. On 0.5, 512² took 5
+  to 10 µs longer on MI350X and Max 1550, where it took 130.2 µs, and 3,000.6 µs at 4096².
 
 ### Method
 
@@ -195,12 +195,13 @@ The first two rows are the example's defaults, which need no keywords.
 | --- | --- | --- | --- |
 | RTX PRO 6000 Server | Julia 1.13.3, CUDACore 6.5.1, driver 620.70.06, `ptxas` 13.5.37, cuBLAS 13.8.0, `sm_120a` | 0.4 | before the whole-block reads |
 | B200 | Julia 1.13.3, CUDACore 6.6.0, driver 620.70.06, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_100a` | 0.4 | `2688230`, 2026-12-14, faster of two runs |
-| Max 1550, one stack | Julia 1.13.3, oneAPI.jl `main` at `7638c9a` merged with `tb/ki-0.5`, oneMKL 2026.2.0, Intel compute runtime 25.18.33578 | 0.5 | `f871fd5`, 2026-12-18, second of two runs |
+| Max 1550, one stack | Julia 1.13.3, oneAPI.jl `main` at `7638c9a` with the [edit](#dependencies), oneMKL 2026.2.0, Intel compute runtime 25.18.33578 | 0.4 | `5cbaa45`, 2026-12-18, second of two runs |
 | MI210, MI250, MI350X | Julia 1.13.4, AMDGPU.jl `main` at `75a860b` merged with `tb/ki-0.5`, ROCm 10.2.1, rocBLAS 5.8.0 | 0.5 | `77ffab3`, 2026-12-18, fastest of two runs, one run on MI250 |
 | MI300X | Julia 1.13.4, AMDGPU.jl 2.13.1 with #1284, ROCm 10.2.1, rocBLAS 5.8.0 | 0.4 | `0dc14c8`, 2026-12-15 |
 
-The revisions are from before the rebase onto `main` on 2026-12-18, which changed no file of this PR.
-The rows on KernelInterface 0.5 ran with #990 merged, which this branch no longer includes.
+The Max 1550 ran this branch after the rebase onto `main` on 2026-12-18. The other revisions are from
+before it, and the rebase changed no file of this PR. The rows on KernelInterface 0.5 ran with #990
+merged, which this branch no longer includes.
 [Dependencies](#dependencies)
 
 ### Peak rates
@@ -224,9 +225,9 @@ per Xe-core times 64 Xe-cores and 1.6 GHz. One MI250 die is half the card.
 - **H100 and RTX 4060.** Not run and not timed. [H100 handoff](brief_h100.md)
 - **RTX PRO 6000.** Needs a rerun of the suite: it passed 196 checks before the last view checks
   were added.
-- **This tree.** No GPU has run the branch as it is now, rebased onto `main` and without #990.
-  Each device result is from before the rebase or from the tree with #990. The docs build has
-  not run on it either.
+- **This tree.** Only the Max 1550 has run the branch as it is now, rebased onto `main` and
+  without #990. The other device results are from before the rebase or from the tree with #990.
+  The docs build has not run on it either.
 - **KernelInterface 0.5.** NVIDIA and MI300X have run only on 0.4. The MI300X run is queued.
 - **RDNA 3.** Compiled for gfx1100, never run.
 - **Upstream.** #990 is open, and the oneAPI.jl and AMDGPU.jl PRs are merged but not released.
@@ -257,8 +258,7 @@ The branch is on KernelInterface 0.4 and does not load with the released backend
   ```
 
   oneAPI.jl declined this for KernelInterface 0.4, which promises that a kernel's width equals
-  `KI.sub_group_size(backend)`. Max 1550 passed its 134 checks with the edit on the PR's last
-  commit, `78fb960`. The edit applies unchanged to `7638c9a`, which has not run with it.
+  `KI.sub_group_size(backend)`. The Max 1550 results here use the edit on `7638c9a`.
 - **Or integrate KernelInterface 0.5:
   [KernelAbstractions.jl#990](https://github.com/JuliaGPU/KernelAbstractions.jl/pull/990)**, open at
   `8a32765`. A kernel then requests a width in `KI.sub_group_sizes(backend)`, and oneAPI.jl needs no
@@ -285,7 +285,7 @@ The branch is on KernelInterface 0.4 and does not load with the released backend
   merge has one conflict, in `Project.toml`: keep `main`'s `[weakdeps]` and `[extensions]` and the
   branch's `[sources]`. AMDGPU.jl's has none.
 - **Same performance.** On Max 1550 both routes generate the same code and match from 2048²:
-  3,031.7 µs with the edit and 3,000.6 µs on 0.5 at 4096². At 512² the edit is about 10 µs faster.
+  2,992.3 µs with the edit and 3,000.6 µs on 0.5 at 4096². At 512² the edit is about 10 µs faster.
   [KernelInterface 0.5 at 512²](#performance-results)
 - **Releases.** `oneAPI = "2"` and `AMDGPU = "2"` in `Project.toml` need the first releases that
   have these PRs.
