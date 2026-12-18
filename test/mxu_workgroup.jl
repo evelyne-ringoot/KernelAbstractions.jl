@@ -236,7 +236,7 @@ function workgroup_mxu_tests(backend, AT)
     cuda_mma, sm100 = workgroup_mxu_cuda_target(cuda, b)
     intel = Base.get_extension(KernelAbstractions, :oneAPIExt)
     register = cuda_mma ? :warp : intel !== nothing && b isa intel.oneAPIBackend && !isempty(intel.shapes()) ? :dpas : nothing
-    subgroup = KernelAbstractions.KI.supports_subgroups(b) ? KernelAbstractions.KI.sub_group_size(b) : 32
+    subgroup = first((KernelAbstractions.KI.sub_group_sizes(b)..., 32))
     rng = Random.MersenneTwister(202612)
     a = Float16.(rand(rng, -3:3, 79, 83))
     bmat = Float16.(rand(rng, -4:4, 83, 85))
@@ -384,7 +384,7 @@ function workgroup_mxu_tests(backend, AT)
         indices, groups = AT(zeros(Int, shape)), AT(fill((0, 0), prod(cld.(shape, logical))))
         workgroup_mxu_layout!(b, logical)(indices, groups; ndrange = shape)
         synchronize(b)
-        width = KernelAbstractions.KI.supports_subgroups(b) ? KernelAbstractions.KI.sub_group_size(b) : 32
+        width = first((KernelAbstractions.KI.sub_group_sizes(b)..., 32))
         @test vec(Array(indices)) == 1:prod(shape)
         @test all(==((9, cld(9, width) * width)), Array(groups))
         out = AT(zeros(Int32, 2width))

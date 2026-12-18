@@ -1916,7 +1916,7 @@ end
 # sub-groups of 8 work-items
 struct MXUBackend <: KernelAbstractions.Backend end
 KernelAbstractions.KernelInterface.supports_subgroups(::MXUBackend) = true
-KernelAbstractions.KernelInterface.sub_group_size(::MXUBackend) = 8
+KernelAbstractions.KernelInterface.sub_group_sizes(::MXUBackend) = (8,)
 KernelAbstractions.mxu_shapes(::MXUBackend, ::Type{Float16}, ::Type{Float32}) = ((4, 4, 4), (8, 2, 4))
 const TestRegisterMXU = KernelAbstractions.MXUConfig{4, 4, 4, Float16, Float32, 8, MXUBackend}
 KernelAbstractions.mxu_lane(::TestRegisterMXU) = 1

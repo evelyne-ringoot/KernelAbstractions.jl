@@ -17,9 +17,10 @@ KA.fold_threshold(::oneAPIBackend) = 16
 # column of A, B and C. A unit of W lanes is W ÷ 16 sub-groups side by side that share A.
 const XMX{W} = MXUConfig{8, W, 16, Float16, Float32, W, oneAPIBackend}
 
-# oneAPI.jl reports the instruction where it is supported. A unit spans the backend's sub-group.
+# oneAPI.jl reports the instruction where it is supported. A unit spans the width the backend
+# suggests: on Xe-HPC, two of the instruction's 16-lane sub-groups, which share A.
 shapes() = oneAPI.subgroup_matrix_shapes(oneAPI.device(), Float16, Float32)
-mxu_shapes(b::oneAPIBackend, ::Type{Float16}, ::Type{Float32}) = map(s -> (s[1], KI.sub_group_size(b), s[3]), shapes())
+mxu_shapes(b::oneAPIBackend, ::Type{Float16}, ::Type{Float32}) = map(s -> (s[1], first(KI.sub_group_sizes(b)), s[3]), shapes())
 
 @inline mxu_operand(::XMX, ::Val{:a}, lane) = MXURegisterLayout(Float16, MXUVec{8, Int16}, MXUColumn(lane % Int32(16)))
 @inline mxu_operand(::XMX, ::Val{:b}, lane) = MXURegisterLayout(Float16, MXUVec{8, Int32}, MXUColumn(lane))

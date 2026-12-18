@@ -142,7 +142,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
         println("$n×$n matrices, GFLOP/s (0: wrong result)\n")
         println("| `A`, `B` → `C` | kernel | GFLOP/s |\n| --- | --- | --- |")
         for (TA, TC) in TYPES
-            width = KI.supports_subgroups(backend) ? KI.sub_group_size(backend) : 32
+            width = first((KI.sub_group_sizes(backend)..., 32))
             tile = KernelAbstractions.MXUConfig{64, 64, 64, TA, TC, width}
             instruction = KernelAbstractions.mxu_instruction(backend, tile, Val(prod(MXU_GROUPSIZE)), 1)
             mode = if isnothing(instruction)

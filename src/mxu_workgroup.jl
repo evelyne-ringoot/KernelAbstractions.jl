@@ -54,7 +54,7 @@ function mxu_workgroup_config(backend, types, shape, factor, items, declarations
         throw(ArgumentError("invalid MXU factor $factor"))
     TA, TC = types
     shape, factor = Int.(shape), Int.(factor)
-    width = KI.supports_subgroups(backend) ? KI.sub_group_size(backend) : 32
+    width = first((KI.sub_group_sizes(backend)..., 32))
     tile = MXUConfig{shape..., TA, TC, width}
     inst = mxu_instruction(backend, tile, Val(items), declarations)
     if inst === nothing
