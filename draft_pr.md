@@ -2,7 +2,7 @@
 
 Draft proposal to integrate tensorcores/matrix-multiply-units, so-called MXUs into KA. Summary: abstract the idea that a matmul is happening within a workgroup through a number of warps in sync of a user-selected number of tiles. Padding of tiles and threads is integrated. All matmul-like units, including the CPU AMX and similar, can fit into that structure, provided the hardware-plugins exist (CPU AMX still needs one), demonstrated through integration of several generations of NVIDIA architecture. Library source grows 11.4% by line count. The fastest precompile took 1.28 s longer than `main`. Five existing kernels generated identical optimized device LLVM.
 
-This is a first proposal draft tested on RTX PRO 6000 Blackwell Server Edition, B200 and Intel Max 1550 (RTX 4060 and H100 testing is pending), but the performance is still underwhelming so work in progress. Also there is probably some more abstractions that can be added at the lowest level in the CUDACoreExt, still reviewing. Discussion, comments, ideas, contributions welcome. A lot of the performance relies on writing the kernel in a parametric way, where parameters (tiles) are then optimized by hardware: users can write generic code, and then without hardware-specific knowledge beyond what a tensorcore is, run a parameter search.
+This is a first proposal draft tested on RTX PRO 6000 Blackwell Server Edition, B200, Intel Max 1550 and AMD MI210, MI250, MI300X and MI350X (RTX 4060 and H100 testing is pending), but the performance is still underwhelming so work in progress. Also there is probably some more abstractions that can be added at the lowest level in the CUDACoreExt, still reviewing. Discussion, comments, ideas, contributions welcome. A lot of the performance relies on writing the kernel in a parametric way, where parameters (tiles) are then optimized by hardware: users can write generic code, and then without hardware-specific knowledge beyond what a tensorcore is, run a parameter search.
 
 
 ## Proposal
@@ -89,7 +89,7 @@ their fences. Both paths use the same coordinates to load and store C.
 [CUDA source](ext/CUDACoreExt.jl) · [Intel source](ext/oneAPIExt.jl) · [Backend hooks](docs/src/implementations.md)
 
 FP16 warp instructions cover four 8×8×4 products on Volta, 16×8×8 on Turing, and 16×8×16
-on Ampere through Hopper. AMD supports RDNA3 WMMA and MI200/MI300 MFMA.
+on Ampere through Hopper. AMD supports RDNA3 WMMA and MI200/MI300/MI350 MFMA.
 [Dependencies](#dependencies)
 [AMD handoff](brief_hardware_agents.md) · [Prototype decisions](MXU.md)
 
@@ -109,7 +109,12 @@ suite through the backend packages. Draft PRs opt into GPU testing with `[only t
 
 Offline checks assembled 30 CUDA warp-instruction cases on SM80/SM120 and verified six PTX cases
 on SM70/SM75. AMD emitted all eight expected instructions on gfx1100, gfx90a and gfx942 and passed
-1,036 fragment-layout checks. Physical AMD validation is pending. The earlier Ada reproducer
+1,036 fragment-layout checks. On hardware, MI210 and MI250 (`gfx90a`), MI300X (`gfx942`) and MI350X (`gfx950`)
+each passed 138 workgroup checks and the ROCm CI target, and the public kernel emitted `v_mfma_` for FP16, BF16 and FP32
+inputs with the seeded product exact. All used Julia 1.13.4 and AMDGPU.jl 2.13.1 with its downloaded ROCm 10.2.1
+(2026-12-15, [AMDGPU.jl#1284](#dependencies) at `5df55af` plus the BF16 and FP32 methods it has since gained). MI250 and
+MI350X passed again on the PR's `faef774` unchanged. MI210 and MI300X are queued for it. With the software path the
+same devices passed 123. No RDNA 3 card has run. The earlier Ada reproducer
 passed all 1,280 cases on RTX PRO with `ptxas` 13.5.37.
 [AMD hardware handoff](brief_hardware_agents.md) · [Original compiler report](https://github.com/evelyne-ringoot/KernelAbstractions.jl/blob/6c53d05a0ab50d8a410f06a23dbfe2072fbeb0c8/draft_ptxas_issue.md)
 
@@ -142,32 +147,13 @@ The Intel combination below passed the shared suite and the timings on Max 1550.
   sub_group_size = get(kwargs, :sub_group_size, KI.sub_group_size(backend))   # become
   ```
 
-**AMD: [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284)** at `5df55afe4a`, with one addition.
-[AMD source](ext/AMDGPUExt.jl) calls its `MFMA_CDNA.mma` for every MFMA multiply. The PR's lane layouts equal KA's.
+**AMD: [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284)** at `faef774`, unchanged.
+[AMD source](ext/AMDGPUExt.jl) calls its `MFMA_CDNA.mma` for every MFMA multiply: FP16, BF16 and FP32 inputs.
+The PR's lane layouts equal KA's. MI250 and MI350X ran this combination. [Results](#testing)
 
-- `src/device/gcn/mfma_cdna.jl`. The PR wraps FP16 only. BF16 and FP32 need one constant after
-  line 37 and two instructions with their `mma` methods after line 187:
-
-  ```julia
-  const LLVMVec4I16 = NTuple{4, VecElement{Int16}}                     # after line 37
-
-  @device_function _f32_16x16x16_bf16_1k(a::LLVMVec4I16, b::LLVMVec4I16, c::LLVMVec4F32) = ccall(   # after line 187
-      "llvm.amdgcn.mfma.f32.16x16x16bf16.1k", llvmcall, LLVMVec4F32,
-      (LLVMVec4I16, LLVMVec4I16, LLVMVec4F32, Int32, Int32, Int32), a, b, c, 0, 0, 0)
-  @device_function _f32_16x16x4_f32(a::Float32, b::Float32, c::LLVMVec4F32) = ccall(
-      "llvm.amdgcn.mfma.f32.16x16x4f32", llvmcall, LLVMVec4F32,
-      (Float32, Float32, LLVMVec4F32, Int32, Int32, Int32), a, b, c, 0, 0, 0)
-  mma(a::FragmentA{Int16}, b::FragmentB{Int16}, c::FragmentC_F32) =
-      FragmentC_F32(_f32_16x16x16_bf16_1k(a.data, b.data, c.data))
-  mma(a::Fragment{M, 4, Float32, 1}, b::Fragment{4, N, Float32, 1}, c::FragmentC_F32) =
-      FragmentC_F32(_f32_16x16x4_f32(a.data[1].value, b.data[1].value, c.data))
-  ```
-
-- To run AMD: lines 141 and 295 of `.buildkite/pipeline.yml` and the [AMD brief](brief_hardware_agents.md)
-  develop AMDGPU.jl from a branch. Point them at one holding the PR and this addition. Once
+- To run AMD: lines 141 and 295 of `.buildkite/pipeline.yml` develop AMDGPU.jl from `main`. Point them at the
+  PR's branch, `tb/mfma-cdna`, as the [AMD brief](brief_hardware_agents.md) does. Once
   released, raise `AMDGPU = "2"` on line 54 of `Project.toml` to that version.
-
-Neither the addition nor the AMD extension has been compiled or run.
 
 ## Impact on precompilation, library size and existing kernels
 
@@ -176,13 +162,13 @@ Neither the addition nor the AMD extension has been compiled or run.
 | Package precompilation | 36.067 s | 37.342 s | +3.54% |
 | Package import | 0.852 s | 0.860 s | +0.92% |
 | First ordinary kernel launch | 0.432 s | 0.496 s | +15.03% |
-| Library source lines | 10,735 | 11,957 | +11.38% |
+| Library source lines | 10,735 | 11,956 | +11.37% |
 | Library source size | 404.9 KiB | 463.7 KiB | +14.52% |
 | Whole package tree, uncompressed | 0.903 MiB (924.7 KiB) | 1.043 MiB (1,068.5 KiB) | +15.54% |
 | KA precompile cache on CPU (`.ji` + `.so`) | 20.55 MiB | 21.18 MiB | +3.07% |
 
 Source counts include comments and blank lines in `src/`, `ext/` and `lib/KernelInterface/src/`.
-Of 1,222 net new lines, 802 are in core and 420 in backend extensions (328 CUDA, 58 AMD, 34 Intel).
+Of 1,221 net new lines, 802 are in core and 419 in backend extensions (328 CUDA, 57 AMD, 34 Intel).
 The timing, cache and whole-tree rows predate the Intel extension and the whole-block reads.
 With both, on a Stampede3 Skylake node, the fastest of three fresh processes precompiled KA in
 24.28 s against 23.78 s on `main` (+2.1%) with a 21.61 MiB cache against 20.86 MiB (+3.6%).
@@ -350,6 +336,46 @@ K step. `(4,2)` keeps 8 fragments in 64 registers. Below 2048² the default 64×
 | Max 1550, one stack | 2048×2048 | 731.8 | 8,992.0 | 912.0 | 506.6 |
 | Max 1550, one stack | 4096×4096 | 5,391.9 | 72,619.4 | 10,233.8 | 2,995.6 |
 
+The AMD GPUs used Julia 1.13.4, AMDGPU.jl 2.13.1 ([#1284](#dependencies) at `5df55af` plus the BF16 and FP32 methods
+it has since gained), GPUCompiler 2.29.0 and AMDGPU.jl's downloaded ROCm 10.2.1 with HIP 7.17 and rocBLAS 5.8.0, on
+one GPU of a node (2026-12-15, `0dc14c8` with the corrected device match). One MI250 device is one of the card's two
+dies. The procedure is the one above with `ROCArray` inputs. AMDGPU.jl wraps no FP16 GEMM, so the vendor column
+multiplies the same values in FP32 through `mul!`. The public kernel emitted the 16×16×16 FP16 MFMA at every size.
+On `faef774` the defaults measured within 6% of this table on MI350X and 1% on MI250.
+
+**AMD launch parameters.** Of 350 swept combinations at 4096², all exact, the fastest on MI210, MI250 and MI300X is
+
+```julia
+optimized_matmul!(backend, C, A, B; workgroupsize = (16, 16), tile = (128, 64), factor = (4, 2))
+```
+
+MI350X is fastest with `workgroupsize = (8, 8), tile = (64, 64), factor = (4, 4)`, one wavefront per 64×64 tile,
+and reaches 1,002.8 µs with the parameters above. In the fastest combinations the wavefronts of a workgroup
+times the factor cover the tile exactly. The example's defaults at this size, tuned on NVIDIA, are about 2× slower.
+
+| GPU | Matrix size | rocBLAS FP32 (µs) | Previous KA (µs) | KA MFMA, defaults (µs) | KA MFMA, fastest swept (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| MI210 | 512×512 | 40.2 | 92.8 | 63.7 |  |
+| MI210 | 1024×1024 | 91.9 | 529.6 | 141.5 |  |
+| MI210 | 1031×1031 | 114.1 | 560.0 | 210.8 |  |
+| MI210 | 2048×2048 | 486.8 | 3,958.6 | 758.5 |  |
+| MI210 | 4096×4096 | 3,510.7 | 37,897.0 | 7,527.2 | 3,598.8 |
+| MI250, one die | 512×512 | 43.2 | 97.0 | 64.7 |  |
+| MI250, one die | 1024×1024 | 93.7 | 543.0 | 145.6 |  |
+| MI250, one die | 1031×1031 | 115.3 | 574.3 | 224.3 |  |
+| MI250, one die | 2048×2048 | 505.6 | 4,042.1 | 773.6 |  |
+| MI250, one die | 4096×4096 | 3,626.5 | 38,077.3 | 7,803.5 | 3,704.3 |
+| MI300X | 512×512 | 24.9 | 36.5 | 39.8 |  |
+| MI300X | 1024×1024 | 40.4 | 155.5 | 63.0 |  |
+| MI300X | 1031×1031 | 48.7 | 162.5 | 93.4 |  |
+| MI300X | 2048×2048 | 198.0 | 1,064.4 | 239.4 |  |
+| MI300X | 4096×4096 | 1,207.2 | 9,865.3 | 2,140.7 | 907.6 |
+| MI350X | 512×512 | 21.2 | 35.1 | 32.6 |  |
+| MI350X | 1024×1024 | 34.6 | 179.0 | 46.4 |  |
+| MI350X | 1031×1031 | 48.8 | 194.7 | 109.0 |  |
+| MI350X | 2048×2048 | 177.8 | 1,243.2 | 236.3 |  |
+| MI350X | 4096×4096 | 1,187.7 | 9,750.0 | 1,595.0 | 864.8 |
+
 H100 is not measured yet. It runs on a separate cluster. [H100 handoff](brief_h100.md)
 
 **4096×4096 throughput and peak.** All rates are TFLOP/s per GPU (`2N³/time`). Previous KA uses
@@ -360,6 +386,10 @@ scalar FP32 fused multiply-adds. KA tensor cores and cuBLAS use dense FP16 with 
 | RTX PRO 6000 Server | 120 | 467.8 | 6.07 (5.1%) | 101.61 (21.7%) | 325.02 (69.5%) |
 | B200 | 75 | 2,250 | 7.00 (9.3%) | 242.36 (10.8%) | 871.48 (38.7%) |
 | Max 1550, one stack | 26.2 | 419.4 | 1.89 (7.2%) | 45.88 (10.9%) | no FP16 GEMM |
+| MI210 | 22.6 | 181.0 | 3.63 (16.0%) | 38.19 (21.1%) | rocBLAS FP32: 39.15 |
+| MI250, one die | 22.6 | 181.0 | 3.61 (16.0%) | 37.10 (20.5%) | rocBLAS FP32: 37.90 |
+| MI300X | 163.4 | 1,307.4 | 13.93 (8.5%) | 151.43 (11.6%) | rocBLAS FP32: 113.85 |
+| MI350X | 144.2 | 2,300 | 14.10 (9.8%) | 158.93 (6.9%) | rocBLAS FP32: 115.72 |
 | H100 | 67 | 989.5 | pending | pending | pending |
 
 Tensor peaks use published dense FP16/FP32 rates. Scalar peaks use NVIDIA’s server specifications per GPU.
@@ -370,8 +400,13 @@ Intel publishes no TFLOP/s rate for Max 1550. Its peaks here are derived per sta
 per-Xe-core rates, 4,096 FP16 XMX and 256 FP32 vector operations per cycle, times 64 Xe-cores
 and the 1.6 GHz maximum clock. oneMKL's FP32 GEMM reaches 25.49 TFLOP/s, 97% of that FP32 peak.
 The H100 tensor peak is half of NVIDIA's 1,979 TFLOP/s, which assumes sparsity.
+AMD's peaks are its published vector FP32 and dense FP16 matrix rates per GPU, halved for one die of an MI250.
+MI210 also has a 45.3 TFLOP/s FP32 matrix peak, which rocBLAS uses. The AMD rates use the fastest swept parameters.
+The example's defaults reach 18.26, 17.61, 64.20 and 86.17 TFLOP/s in the order of the table.
 [Xe-core rates](https://www.intel.com/content/www/us/en/docs/oneapi/optimization-guide-gpu/2024-2/intel-xe-gpu-architecture.html) ·
-[Max 1550](https://www.intel.com/content/www/us/en/products/sku/232873/intel-data-center-gpu-max-1550/specifications.html) · [H100](https://www.nvidia.com/en-us/data-center/h100.html)
+[Max 1550](https://www.intel.com/content/www/us/en/products/sku/232873/intel-data-center-gpu-max-1550/specifications.html) · [H100](https://www.nvidia.com/en-us/data-center/h100.html) ·
+[MI210](https://www.amd.com/content/dam/amd/en/documents/instinct-business-docs/product-briefs/instinct-mi210-brochure.pdf) ·
+[MI250](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instinct-mi200-datasheet.pdf) · [MI300X](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/data-sheets/amd-instinct-mi300x-data-sheet.pdf) · [MI350X](https://www.amd.com/en/products/accelerators/instinct/mi350/mi350x.html)
 
 The B200 result at 4096² exceeds its 75 TFLOP/s scalar FP32 peak. Instruction inspection
 confirmed `mma.sync` on RTX PRO and `tcgen05.mma` on B200 at every measured size.

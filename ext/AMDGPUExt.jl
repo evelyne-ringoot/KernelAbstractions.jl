@@ -9,7 +9,7 @@ import AMDGPU.Device.MFMA_CDNA as MFMA
 KernelAbstractions.fold_threshold(::AMDGPU.ROCBackend) = 16
 KernelAbstractions.mxu_software_type(::AMDGPU.ROCBackend, ::Type{AMDGPU.BFloat16}) = true
 
-# RDNA 3 WMMA and CDNA 2/3 MFMA both produce a 16×16 tile. Wave width
+# RDNA 3 WMMA and CDNA 2–4 MFMA both produce a 16×16 tile. Wave width
 # distinguishes the two register layouts after the host selects the instruction.
 const AMDMXU{K, TA, TC, W} = MXUConfig{16, 16, K, TA, TC, W, AMDGPU.ROCBackend}
 const WMMAConfig{K, TA, TC} = AMDMXU{K, TA, TC, 32}
@@ -21,7 +21,7 @@ function instruction_family()
     dev = AMDGPU.device()
     arch, width = AMDGPU.HIP.gcn_arch(dev), AMDGPU.HIP.wavefrontsize(dev)
     startswith(arch, "gfx11") && width == 32 && return WMMAConfig
-    return any(startswith(arch), ("gfx90a", "gfx94")) && width == 64 ? MFMAConfig : nothing
+    return startswith(arch, r"gfx9(0a|4|5)") && width == 64 ? MFMAConfig : nothing
 end
 mxu_shapes(::AMDGPU.ROCBackend, TA::Type, TC::Type) = instruction_shapes(instruction_family(), TA, TC)
 instruction_shapes(family, TA, TC) = ()
@@ -32,9 +32,8 @@ for (multiply, I, n) in ((:wmma, :WMMA, 16), (:mfma, :MFMA, 4))
         $I.mma($I.FragmentA{T}(a), $I.FragmentB{T}(b), $I.FragmentC_F32(c)).data
 end
 # FP32 MFMA holds one value per lane: a fragment of a 16×4 A and of a 4×16 B.
-@inline mfma(a::Float32, b::Float32, c) = MFMA.mma(
-    MFMA.Fragment{16, 4, Float32, 1}((VecElement(a),)), MFMA.Fragment{4, 16, Float32, 1}((VecElement(b),)), MFMA.FragmentC_F32(c)
-).data
+@inline mfma(a::Float32, b::Float32, c) =
+    MFMA.mma(MFMA.FragmentA_F32((VecElement(a),)), MFMA.FragmentB_F32((VecElement(b),)), MFMA.FragmentC_F32(c)).data
 
 # Each row registers one supported shape, the lane's A/B layout and its multiply.
 # Each set of 16 lanes advances by one register operand along K. WMMA already

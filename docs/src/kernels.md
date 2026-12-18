@@ -385,10 +385,10 @@ available for the indicated input and accumulator precisions.
 
 | Elements of `A` and `B` | Elements of `C` | NVIDIA (CUDA.jl), from compute capability | AMD (AMDGPU.jl) |
 |:------------------------|:----------------|:-------------------------------------------|:----------------|
-| `Float16`               | `Float32`       | 7.0: `(32, 8, 4)`; 7.5: `(16, 8, 8)`; 8.0: `(16, 8, 16)` | RDNA 3, Instinct MI200 and MI300: `(16, 16, 16)` |
+| `Float16`               | `Float32`       | 7.0: `(32, 8, 4)`; 7.5: `(16, 8, 8)`; 8.0: `(16, 8, 16)` | RDNA 3, Instinct MI200, MI300 and MI350: `(16, 16, 16)` |
 | `Float16`               | `Float16`       | 7.0: `(32, 8, 4)`; 7.5: `(16, 8, 8)`; 8.0: `(16, 8, 16)` |                 |
-| `BFloat16`              | `Float32`       | 8.0: `(16, 8, 16)`, `(16, 8, 8)`           | RDNA 3, Instinct MI200 and MI300: `(16, 16, 16)` |
-| `Float32`               | `Float32`       |                                            | Instinct MI200 and MI300: `(16, 16, 4)` |
+| `BFloat16`              | `Float32`       | 8.0: `(16, 8, 16)`, `(16, 8, 8)`           | RDNA 3, Instinct MI200, MI300 and MI350: `(16, 16, 16)` |
+| `Float32`               | `Float32`       |                                            | Instinct MI200, MI300 and MI350: `(16, 16, 4)` |
 | `Float64`               | `Float64`       | 8.0: `(8, 8, 4)`                           |                 |
 | `Int8`, `UInt8`         | `Int32`         | 7.5: `(8, 8, 16)`; 8.0: `(16, 8, 32)`, `(16, 8, 16)` |                 |
 

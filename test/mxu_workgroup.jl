@@ -205,7 +205,7 @@ function workgroup_mxu_amd_target(amd, backend)
         dev = roc.device()
         arch, wave = roc.HIP.gcn_arch(dev), roc.HIP.wavefrontsize(dev)
         startswith(arch, "gfx11") && wave == 32 && return (r"(?m)^\s*v_wmma_", (Float16, roc.BFloat16))
-        if (startswith(arch, "gfx90a") || startswith(arch, "gfx94")) && wave == 64
+        if startswith(arch, r"gfx9(0a|4|5)") && wave == 64
             return (r"(?m)^\s*v_mfma_", (Float16, roc.BFloat16, Float32))
         end
     end

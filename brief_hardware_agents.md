@@ -1,6 +1,6 @@
 # Validating workgroup MXUs on hardware
 
-Start with the AMD GPU run below. This branch has register adapters for RDNA 3 and CDNA 2/3.
+Start with the AMD GPU run below. This branch has register adapters for RDNA 3 and CDNA 2–4.
 The prototype produced WMMA/MFMA assembly offline. The next evidence needed is a correct
 matrix product and the corresponding instruction from the same kernel on a physical GPU.
 [MXU abstraction guidelines](MXU.md#reviewing-mxu-abstractions) · [AMD adapter](ext/AMDGPUExt.jl) · [Current validation results](draft_pr.md#testing)
@@ -19,8 +19,8 @@ and a column of B through that layout. Use distinct, nonsymmetric A and B to che
 | Device selected by AMDGPU | Inputs → accumulator | Expected instruction |
 | --- | --- | --- |
 | RDNA 3, `gfx11*`, wave32 | FP16 or BF16 → FP32 | `v_wmma_`, 16×16×16 |
-| MI200/MI300, `gfx90a` or `gfx94*`, wave64 | FP16 or BF16 → FP32 | `v_mfma_`, 16×16×16 |
-| Same MI200/MI300 | FP32 → FP32 | `v_mfma_`, 16×16×4 |
+| MI200/MI300/MI350, `gfx90a`, `gfx94*` or `gfx95*`, wave64 | FP16 or BF16 → FP32 | `v_mfma_`, 16×16×16 |
+| Same MI200/MI300/MI350 | FP32 → FP32 | `v_mfma_`, 16×16×4 |
 | Other AMD targets, including gfx908 and gfx12 | Supported software pairs | Scalar fallback |
 
 ## Set up the ROCm job
@@ -56,7 +56,7 @@ gpu = AMDGPU.ROCBackend()
 dev = AMDGPU.device()
 arch, wave = AMDGPU.HIP.gcn_arch(dev), AMDGPU.HIP.wavefrontsize(dev)
 wmma = startswith(arch, "gfx11") && wave == 32
-mfma = (startswith(arch, "gfx90a") || startswith(arch, "gfx94")) && wave == 64
+mfma = startswith(arch, r"gfx9(0a|4|5)") && wave == 64
 AMDGPU.versioninfo()
 @show arch wave
 
@@ -91,10 +91,9 @@ end
 
 The C layout moved into `mxu_operand(cfg, Val(:c), lane)` and the lane is read once per layout
 through `mxu_lane`. The AMD layouts were compared with the previous formulas on a host without a
-GPU. No AMD device has compiled them. Every MFMA multiply now calls `MFMA_CDNA.mma` from
+GPU, and MI210, MI250, MI300X and MI350X have run them. Every MFMA multiply now calls `MFMA_CDNA.mma` from
 [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284). The setup above uses that PR's
-branch, which wraps FP16 only: apply the BF16 and FP32 addition from the
-[PR draft](draft_pr.md#dependencies) to `.backend/` first. None of this has been compiled.
+branch, which wraps FP16, BF16 and FP32 inputs from `faef774`. No RDNA 3 card has run the adapter.
 
 The shared suite covers all eight global/shared placements of A, B and C, full and clipped
 tiles, repeated updates, strided views, workgroup geometry and precision selection. The ROCm
