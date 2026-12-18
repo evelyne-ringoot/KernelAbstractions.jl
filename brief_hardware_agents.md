@@ -43,7 +43,8 @@ julia .buildkite/develop_backend.jl "$PWD/tmp/AMDGPU.jl" tb/ki-0.5
 
 This branch needs KernelInterface 0.5, so every package above comes from its `tb/ki-0.5` branch. AMDGPU.jl
 also needs [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284), which is merged into `main`
-but not into `tb/ki-0.5`. The two branches merge without conflict. No AMD GPU has run the merge.
+but not into `tb/ki-0.5`. The two branches merge without conflict. MI210, MI250 and MI350X ran the
+merge on 2026-12-18. MI300X is queued for it.
 [Dependencies](draft_pr.md#dependencies)
 
 ## Verify the numerical result and the instruction

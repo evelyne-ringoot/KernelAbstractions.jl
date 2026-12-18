@@ -112,17 +112,20 @@ on SM70/SM75. AMD emitted all eight expected instructions on gfx1100, gfx90a and
 1,036 fragment-layout checks. On hardware, MI210 and MI250 (`gfx90a`), MI300X (`gfx942`) and MI350X (`gfx950`)
 each passed 138 workgroup checks and the ROCm CI target, and the public kernel emitted `v_mfma_` for FP16, BF16 and FP32
 inputs with the seeded product exact. All used Julia 1.13.4 and AMDGPU.jl 2.13.1 with its downloaded ROCm 10.2.1
-(2026-12-15, [AMDGPU.jl#1284](#dependencies) at `5df55af` plus the BF16 and FP32 methods it has since gained). MI250 and
-MI350X passed again on the PR's `faef774` unchanged. MI210 and MI300X are queued for it. With the software path the
-same devices passed 123. No RDNA 3 card has run. The earlier Ada reproducer
+(2026-12-15, [AMDGPU.jl#1284](#dependencies) at `5df55af` plus the BF16 and FP32 methods it has since gained). All four
+passed again on the PR's `faef774` unchanged. With the software path the
+same devices passed 123. On the KernelInterface 0.5 stack of this branch at `77ffab3`, MI210, MI250 and MI350X
+each passed the 138 workgroup checks and the ROCm CI target again, with `v_mfma_` and the exact seeded product
+for the three input types. MI300X is queued for it. No RDNA 3 card has run. MI100 (`gfx908`) is excluded: it takes the software
+path, and none was available to run MFMA on. The earlier Ada reproducer
 passed all 1,280 cases on RTX PRO with `ptxas` 13.5.37.
 [AMD hardware handoff](brief_hardware_agents.md) · [Original compiler report](https://github.com/evelyne-ringoot/KernelAbstractions.jl/blob/6c53d05a0ab50d8a410f06a23dbfe2072fbeb0c8/draft_ptxas_issue.md)
 
 ## Dependencies
 
 This branch builds on one open KernelAbstractions PR and calls functions from two backend PRs that are
-merged but not released. It does not load with the released backend packages. Only the Max 1550 has run
-the combination below. The NVIDIA and AMD results predate it and used KernelInterface 0.4.
+merged but not released. It does not load with the released backend packages. The Max 1550, MI210, MI250 and
+MI350X have run the combination below. The NVIDIA and MI300X results predate it and used KernelInterface 0.4.
 
 **KernelInterface 0.5: [KernelAbstractions.jl#990](https://github.com/JuliaGPU/KernelAbstractions.jl/pull/990)** at `8a32765`,
 merged into this branch. A kernel requests a sub-group width with `sub_group_size = W`, for a `W` in
@@ -168,8 +171,9 @@ below, so Intel and AMD need `main` merged with `tb/ki-0.5`.
 `9f6f54b`. This branch needs `main` at `75a860b` merged with `tb/ki-0.5` at `187724b`. No source edit, and
 the merge has no conflict.
 [AMD source](ext/AMDGPUExt.jl) calls its `MFMA_CDNA.mma` for every MFMA multiply: FP16, BF16 and FP32 inputs.
-The PR's lane layouts equal KA's. No AMD GPU has run the merge: MI250 and MI350X ran the PR's last
-commit `faef774`, whose MFMA source equals the merged one, on KernelInterface 0.4. [Results](#testing)
+The PR's lane layouts equal KA's. MI210, MI250 and MI350X ran the merge on 2026-12-18, and MI300X is queued
+for it. All four ran the PR's last commit `faef774`, whose MFMA source equals the merged one, on
+KernelInterface 0.4. [Results](#testing)
 
 - To run AMD: lines 147 and 307 of `.buildkite/pipeline.yml` develop AMDGPU.jl from `tb/ki-0.5`, which lacks the PR.
   Point them at a branch holding the merge, as the [AMD brief](brief_hardware_agents.md) does.
@@ -243,6 +247,14 @@ Give the local callable a different name.
   shapes/types/saturation, request subgroup width, carry opaque fragments through Julia/LLVM and
   verify `OpCooperativeMatrixMulAddKHR` on-device.
   [Khronos](https://www.khronos.org/blog/opencl-cooperative-matrix-extensions-are-here)
+- **More AMD instructions.** The AMD adapter calls three MFMA instructions: FP16 and BF16 at
+  16×16×16 and FP32 at 16×16×4. Better performance needs more of them. MI350X adds 16×16×32 for
+  FP16 and BF16, which multiplies twice the K in one instruction, and every MI device has 32×32
+  tiles, FP64 and 8-bit integers. A fork branch of AMDGPU.jl wraps 32 dense MFMA instructions,
+  each run on MI210, MI250, MI300X or MI350X. Neither AMDGPU.jl nor this PR has them yet.
+  [AMDGPU.jl fork branch](https://github.com/evelyne-ringoot/AMDGPU.jl/tree/er/mfma-cdna-extensions) ·
+  [Its test report](https://github.com/evelyne-ringoot/AMDGPU.jl/blob/er/mfma-cdna-extensions/MFMA_CDNA_TEST_REPORT.md) ·
+  [Instruction coverage](#instruction-coverage-of-the-backend-packages)
 - **Intel XMX.** Max 1550 runs FP16→FP32 `dpas` through oneAPI.jl. Int8 and BF16 variants,
   8-lane Arc devices, unaligned vector loads, vector C transfers and OpenCL.jl/Intel OpenCL
   remain. [Intel source](ext/oneAPIExt.jl) · [Operand layout](https://registry.khronos.org/OpenCL/extensions/intel/cl_intel_subgroup_matrix_multiply_accumulate.html) · [SPIR-V instruction](https://github.khronos.org/SPIRV-Registry/extensions/INTEL/SPV_INTEL_subgroup_matrix_multiply_accumulate.html)
@@ -335,10 +347,14 @@ A factor counts native fragments: 16×8 outputs on NVIDIA, 8×32 on Max 1550 and
   The defaults reach 13.41 TFLOP/s at 4096² (3.2% of the tensor peak).
 - **AMD.** Of 350 swept combinations, all exact, the fastest cover the tile exactly with the
   wavefronts of a workgroup times the factor. MI350X runs one wavefront per 64×64 tile, and takes
-  1,002.8 µs with the parameters of the other three. The defaults are about 2× slower at 4096²:
-  18.26, 17.61, 64.20 and 86.17 TFLOP/s on MI210, MI250, MI300X and MI350X.
+  977.6 µs with the parameters of the other three. The defaults are about 2× slower at 4096²:
+  17.64, 17.91, 64.20 and 84.50 TFLOP/s on MI210, MI250, MI300X and MI350X.
+  The sweep ran on KernelInterface 0.4, and its fastest parameters were timed again on 0.5.
+  The instruction limits these rates as well: the adapter multiplies 16 K values at a time, and
+  MI350X has an instruction for 32. [More AMD instructions](#future-extensions)
 
-**Software and revisions.** Only the Max 1550 has run since this branch moved to KernelInterface 0.5.
+**Software and revisions.** The Max 1550, MI210, MI250 and MI350X have run since this branch moved to
+KernelInterface 0.5. The NVIDIA and MI300X numbers are from KernelInterface 0.4.
 [Dependencies](#dependencies)
 
 | GPU | Software | KA revision |
@@ -346,11 +362,14 @@ A factor counts native fragments: 16×8 outputs on NVIDIA, 8×32 on Max 1550 and
 | RTX PRO 6000 Server | Julia 1.13.3, CUDACore 6.5.1, driver 620.70.06, `ptxas` 13.5.37, cuBLAS 13.8.0, target `sm_120a` | before the whole-block reads |
 | B200 | Julia 1.13.3, CUDACore 6.6.0, driver 620.70.06, `ptxas` 13.5.79, cuBLAS 13.11.0, target `sm_100a` | `2688230` with the B200 reductions, 2026-12-14, faster of two runs |
 | Max 1550, one stack | Julia 1.13.3, oneAPI.jl `main` at `7638c9a` merged with `tb/ki-0.5`, GPUCompiler 2.31.0, oneMKL 2026.2.0, the system's Intel compute runtime 25.18.33578 with IGC 2.11.37 | `f871fd5`, 2026-12-18, second of two runs |
-| MI210, MI250, MI300X, MI350X | Julia 1.13.4, AMDGPU.jl 2.13.1 (#1284 at `5df55af` plus the BF16 and FP32 methods it has since gained), GPUCompiler 2.29.0, AMDGPU.jl's downloaded ROCm 10.2.1 with HIP 7.17 and rocBLAS 5.8.0 | `0dc14c8` with the corrected device match, 2026-12-15 |
+| MI210, MI250, MI350X | Julia 1.13.4, AMDGPU.jl 2.14.0 (`main` at `75a860b` merged with `tb/ki-0.5` at `187724b`), GPUCompiler 2.31.0, AMDGPU.jl's downloaded ROCm 10.2.1 with rocBLAS 5.8.0 | `77ffab3`, 2026-12-18, fastest of two runs for each entry, one run on MI250 |
+| MI300X | Julia 1.13.4, AMDGPU.jl 2.13.1 (#1284 at `5df55af` plus the BF16 and FP32 methods it has since gained), GPUCompiler 2.29.0, AMDGPU.jl's downloaded ROCm 10.2.1 with HIP 7.17 and rocBLAS 5.8.0 | `0dc14c8` with the corrected device match, 2026-12-15 |
 
 One Level Zero device is one of the Max 1550's two stacks: 64 Xe-cores with 512 XMX engines. One
-MI250 device is one of the card's two dies. On `faef774` the AMD defaults measured within 6% of
-these results on MI350X and 1% on MI250. On NVIDIA run
+MI250 device is one of the card's two dies. On KernelInterface 0.4 the same day, MI350X ran the tensor kernel in
+32.9 µs at 512² and 46.9 µs at 1024², against 37.8 and 52.0 µs now. At 2048² and 4096² it measured the same
+within 4%. The cause is not known. MI300X measured within 2% of its rows again on
+`faef774`. On NVIDIA run
 `julia --project=/path/to/cuda-env examples/tensor_matmul_benchmark.jl dense` in an environment with
 this KA checkout, CUDACore and cuBLAS. That mode calls cuBLAS and does not cover oneAPI or AMDGPU
 yet: there the same procedure ran with `oneArray` and `ROCArray` inputs.
@@ -378,26 +397,26 @@ peak. The vendor GEMM and the tensor kernel are compared with the dense FP16 ten
 | Max 1550, one stack | 1031×1031 | 172.8 | 1,268.0 | 1,419.6 | 3.0% | 6.6% | 0.37% |
 | Max 1550, one stack | 2048×2048 | 732.7 | 9,013.1 | 520.6 | 5.6% | 7.3% | 7.9% |
 | Max 1550, one stack | 4096×4096 | 5,397.4 | 72,750.7 | 3,000.6 | 6.1% | 7.2% | 10.9% |
-| MI210 | 512×512 | 40.2 | 92.8 | 63.7 | 3.7% | 12.8% | 2.3% |
-| MI210 | 1024×1024 | 91.9 | 529.6 | 141.5 | 12.9% | 17.9% | 8.4% |
-| MI210 | 1031×1031 | 114.1 | 560.0 | 210.8 | 10.6% | 17.3% | 5.7% |
-| MI210 | 2048×2048 | 486.8 | 3,958.6 | 758.5 | 19.5% | 19.2% | 12.5% |
-| MI210 | 4096×4096 | 3,510.7 | 37,897.0 | 3,598.8 | 21.6% | 16.0% | 21.1% |
-| MI250, one die | 512×512 | 43.2 | 97.0 | 64.7 | 3.4% | 12.2% | 2.3% |
-| MI250, one die | 1024×1024 | 93.7 | 543.0 | 145.6 | 12.7% | 17.5% | 8.1% |
-| MI250, one die | 1031×1031 | 115.3 | 574.3 | 224.3 | 10.5% | 16.9% | 5.4% |
-| MI250, one die | 2048×2048 | 505.6 | 4,042.1 | 773.6 | 18.8% | 18.8% | 12.3% |
-| MI250, one die | 4096×4096 | 3,626.5 | 38,077.3 | 3,704.3 | 20.9% | 16.0% | 20.5% |
+| MI210 | 512×512 | 45.0 | 92.7 | 79.5 | 3.3% | 12.8% | 1.9% |
+| MI210 | 1024×1024 | 106.2 | 542.4 | 169.6 | 11.2% | 17.5% | 7.0% |
+| MI210 | 1031×1031 | 125.5 | 574.7 | 237.0 | 9.6% | 16.9% | 5.1% |
+| MI210 | 2048×2048 | 517.5 | 3,952.0 | 800.4 | 18.3% | 19.2% | 11.9% |
+| MI210 | 4096×4096 | 3,564.1 | 37,576.6 | 3,673.1 | 21.3% | 16.2% | 20.7% |
+| MI250, one die | 512×512 | 44.1 | 98.0 | 75.3 | 3.4% | 12.1% | 2.0% |
+| MI250, one die | 1024×1024 | 94.4 | 543.4 | 156.4 | 12.6% | 17.5% | 7.6% |
+| MI250, one die | 1031×1031 | 118.4 | 577.7 | 235.5 | 10.2% | 16.8% | 5.1% |
+| MI250, one die | 2048×2048 | 507.0 | 4,077.1 | 786.1 | 18.7% | 18.6% | 12.1% |
+| MI250, one die | 4096×4096 | 3,652.5 | 40,406.3 | 3,752.9 | 20.8% | 15.1% | 20.2% |
 | MI300X | 512×512 | 24.9 | 36.5 | 39.8 | 0.82% | 4.5% | 0.52% |
 | MI300X | 1024×1024 | 40.4 | 155.5 | 63.0 | 4.1% | 8.5% | 2.6% |
 | MI300X | 1031×1031 | 48.7 | 162.5 | 93.4 | 3.4% | 8.3% | 1.8% |
 | MI300X | 2048×2048 | 198.0 | 1,064.4 | 239.4 | 6.6% | 9.9% | 5.5% |
 | MI300X | 4096×4096 | 1,207.2 | 9,865.3 | 907.6 | 8.7% | 8.5% | 11.6% |
-| MI350X | 512×512 | 21.2 | 35.1 | 32.6 | 0.55% | 5.3% | 0.36% |
-| MI350X | 1024×1024 | 34.6 | 179.0 | 46.4 | 2.7% | 8.3% | 2.0% |
-| MI350X | 1031×1031 | 48.8 | 194.7 | 109.0 | 2.0% | 7.8% | 0.87% |
-| MI350X | 2048×2048 | 177.8 | 1,243.2 | 236.3 | 4.2% | 9.6% | 3.2% |
-| MI350X | 4096×4096 | 1,187.7 | 9,750.0 | 864.8 | 5.0% | 9.8% | 6.9% |
+| MI350X | 512×512 | 20.3 | 35.1 | 37.8 | 0.57% | 5.3% | 0.31% |
+| MI350X | 1024×1024 | 34.7 | 172.4 | 52.0 | 2.7% | 8.6% | 1.8% |
+| MI350X | 1031×1031 | 49.5 | 192.5 | 105.9 | 1.9% | 7.9% | 0.90% |
+| MI350X | 2048×2048 | 176.0 | 1,222.1 | 239.7 | 4.2% | 9.7% | 3.1% |
+| MI350X | 4096×4096 | 1,183.0 | 10,026.2 | 917.8 | 5.1% | 9.5% | 6.5% |
 | H100 | all | pending | pending | pending | pending | pending | pending |
 
 - **H100** is not measured yet. It runs on a separate cluster. [H100 handoff](brief_h100.md)
@@ -440,3 +459,39 @@ and the 1.6 GHz maximum clock.
 AMD's peaks are its published vector FP32 and dense FP16 matrix rates per GPU, halved for one die of an MI250.
 [MI210](https://www.amd.com/content/dam/amd/en/documents/instinct-business-docs/product-briefs/instinct-mi210-brochure.pdf) ·
 [MI250](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instinct-mi200-datasheet.pdf) · [MI300X](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/data-sheets/amd-instinct-mi300x-data-sheet.pdf) · [MI350X](https://www.amd.com/en/products/accelerators/instinct/mi350/mi350x.html)
+
+## Instruction coverage of the backend packages
+
+Matrix instructions that exist, what each Julia package wraps and what this PR registers. The NVIDIA and Intel
+rows were read from vendor documentation, LLVM and the package sources on 2026-12-17 and were not run.
+[Every NVIDIA and Intel instruction](intel_nvidia_matrix_instructions.md) · [What to wrap next](brief_backend_instructions.md)
+
+| Vendor | Instructions | Hardware | Julia package | This PR |
+|---|---|---|---|---|
+| NVIDIA | `wmma` FP16, BF16 and 8-bit integers at 16×16×16, 32×8×16, 8×32×16 | sm_70, BF16 sm_80 | CUDA.jl `WMMA` | not used |
+| NVIDIA | `wmma` TF32 16×16×8 and FP64 8×8×4 | sm_80 | CUDA.jl `main`, not v6.6.0 | not used |
+| NVIDIA | `wmma` 4-bit 8×8×32, 1-bit 8×8×128, saturating 8-bit | sm_72 to sm_80 | missing | not used |
+| NVIDIA | `mma.sync` FP16, BF16, FP64 8×8×4 and same-sign 8-bit integers, 8×8×4 to 16×8×32 | sm_70 to sm_80 | missing | registered, through the LLVM intrinsics |
+| NVIDIA | `mma.sync` TF32, FP64 16×8×K, mixed-sign and saturating 8-bit, 4-bit, 1-bit, FP8, FP6/FP4, block scaling, sparse | sm_75 to sm_120 | missing | not registered |
+| NVIDIA | `wgmma.mma_async` | sm_90a | missing, and LLVM has no intrinsic | not registered |
+| NVIDIA | `tcgen05.mma` FP16 → FP32 | Blackwell data center | missing | registered, as inline PTX |
+| NVIDIA | `tcgen05.mma` BF16, TF32, FP8/FP6/FP4, 8-bit, block scaling, sparse | Blackwell data center | missing | not registered |
+| Intel | `dpas` FP16 → FP32 at 8×16×16 | Xe-HPC | oneAPI.jl#815 | registered |
+| Intel | `dpas` FP16 → FP32 at 1, 2 or 4 rows, FP16 → FP16 | Xe-HPC and later | missing | not registered |
+| Intel | `dpas` BF16, 8-bit and 4-bit integers, TF32 | Xe-HPG without TF32, Xe-HPC and later | missing | not registered |
+| Intel | every `dpas` form on Arc A-series (8 lanes) and on Xe2, Xe3 (16 lanes) | Xe-HPG, Xe2, Xe3 | missing: the shape query admits Xe-HPC only | not registered |
+| Intel | FP8, FP4, block-scaled `bdpas`, `dpasw`, 2-bit integers | Xe3P, Xe-HPG | not reachable: no SPIR-V encoding on oneAPI.jl's compiler path | not registered |
+| AMD | MFMA FP16 and BF16 at 16×16×16, FP32 at 16×16×4 | gfx90a, gfx942, gfx950 | AMDGPU.jl#1284 | registered |
+| AMD | 29 further dense MFMA: 32×32 tiles, K = 32 on gfx950, 8-bit integers, FP64, XF32, multi-block forms | gfx90a, gfx942, gfx950 | missing; wrapped on [a fork branch](https://github.com/evelyne-ringoot/AMDGPU.jl/tree/er/mfma-cdna-extensions), each run on MI210, MI250, MI300X or MI350X | not registered, [future work](#future-extensions) |
+| AMD | MFMA FP8, scaled FP8/FP6/FP4, sparse `smfmac` | gfx942, gfx950 | missing | not registered |
+| AMD | every MFMA on MI100 | gfx908 | excluded: none was available to run them | software path |
+| AMD | WMMA FP16 and BF16 → FP32 at 16×16×16 | RDNA 3, RDNA 4 | AMDGPU.jl | RDNA 3 registered, not run |
+| AMD | WMMA FP16 → FP16, BF16 → BF16, integers, FP8, sparse | RDNA 3, RDNA 4 | missing | not registered |
+
+[PTX ISA](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html) ·
+[LLVM NVVM intrinsics](https://github.com/llvm/llvm-project/blob/main/llvm/include/llvm/IR/IntrinsicsNVVM.td) ·
+[CUDA.jl `wmma.jl`](https://github.com/JuliaGPU/CUDA.jl/blob/master/CUDACore/src/device/intrinsics/wmma.jl) ·
+[SPIR-V extension](https://github.khronos.org/SPIRV-Registry/extensions/INTEL/SPV_INTEL_subgroup_matrix_multiply_accumulate.html) ·
+[IGC `dpas` lowering](https://github.com/intel/intel-graphics-compiler/blob/master/IGC/Compiler/Optimizer/OpenCLPasses/SpvSubgroupMMAResolution/SpvSubgroupMMAResolution.cpp) ·
+[AMD instruction calculator](https://github.com/ROCm/amd_matrix_instruction_calculator) ·
+[AMD fork test report](https://github.com/evelyne-ringoot/AMDGPU.jl/blob/er/mfma-cdna-extensions/MFMA_CDNA_TEST_REPORT.md)
