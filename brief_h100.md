@@ -46,5 +46,5 @@ julia examples/tensor_matmul_benchmark.jl dense
 
 Return the revision and working changes, versions, pass counts, the benchmark table, the
 fastest launch parameters with their times, and `mma.sync` from the public kernel. Fill the
-H100 rows marked pending in the PR draft. Its peaks are those of the SXM card. For a PCIe
+H100 row marked pending in the PR draft, for 512² and 4096². Its peaks are those of the SXM card. For a PCIe
 card take them from the same NVIDIA page. [PR results](draft_pr.md#performance-results)

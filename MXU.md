@@ -3,7 +3,7 @@
 Each workgroup declares `@mxumem (TA, TC) (M,N,K)` and chooses its input and output
 regions. For a sequence of pairs, `mxu_load_c` seeds its accumulator, `mxu_muladd`
 updates it, and `mxu_store!` publishes the result. `mxu_muladd!` combines these steps for one pair.
-[Kernel guide](docs/src/kernels.md) · [Terminology](draft_pr.md#terminology) · [Single update](examples/tensor_matmul.jl) · [Accumulator across K tiles](examples/tensor_matmul_optimized.jl) · [Shared C example](examples/tensor_matmul_shared.jl)
+[Kernel guide](docs/src/kernels.md) · [API summary](draft_pr.md#proposal) · [Single update](examples/tensor_matmul.jl) · [Accumulator across K tiles](examples/tensor_matmul_optimized.jl) · [Shared C example](examples/tensor_matmul_shared.jl)
 
 ## Reviewing MXU abstractions
 
@@ -47,7 +47,7 @@ macros for syntax.
 ## Hardware validation and history
 
 Record the revision, device, resource use and timings in the PR draft.
-[AMD validation](brief_hardware_agents.md) · [H100 handoff](brief_h100.md) · [Validation results](draft_pr.md#testing)
+[AMD validation](brief_hardware_agents.md) · [H100 handoff](brief_h100.md) · [Validation results](draft_pr.md#hardware-and-testing)
 
 The subgroup prototype and its measurements are preserved at `6c53d05` on
 `er/tensorcores`. The archived briefs record its API alternatives and hardware

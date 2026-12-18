@@ -3,7 +3,7 @@
 Start with the AMD GPU run below. This branch has register adapters for RDNA 3 and CDNA 2–4.
 The prototype produced WMMA/MFMA assembly offline. The next evidence needed is a correct
 matrix product and the corresponding instruction from the same kernel on a physical GPU.
-[MXU abstraction guidelines](MXU.md#reviewing-mxu-abstractions) · [AMD adapter](ext/AMDGPUExt.jl) · [Current validation results](draft_pr.md#testing)
+[MXU abstraction guidelines](MXU.md#reviewing-mxu-abstractions) · [AMD adapter](ext/AMDGPUExt.jl) · [Current validation results](draft_pr.md#hardware-and-testing)
 
 Use the `er/tensorcore` revision containing the MXU implementation. The caller declares
 `work = @mxumem (TA, TC) (M, N, K)`, selects the regions and loops over its K tiles.
@@ -120,7 +120,7 @@ Record the revision and working changes, Julia, AMDGPU and ROCm versions, GPU mo
 `gfx` target and wave width. Include pass/fail counts, the instruction for each native
 precision pair, the benchmark table and missing coverage. On a mismatch, keep the input,
 first differing coordinate and generated code with the job log. Report fallback and
-native results separately. [PR testing and results](draft_pr.md#testing)
+native results separately. [PR testing and results](draft_pr.md#hardware-and-testing)
 
 The same public kernel and numerical suite are the entry points on other devices. The
 PR records the NVIDIA paths tested and what Metal, Intel XMX, OpenCL and PoCL CPU matrix
