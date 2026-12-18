@@ -3,7 +3,7 @@
 Start with the AMD GPU run below. This branch has register adapters for RDNA 3 and CDNA 2–4.
 The prototype produced WMMA/MFMA assembly offline. The next evidence needed is a correct
 matrix product and the corresponding instruction from the same kernel on a physical GPU.
-[MXU abstraction guidelines](MXU.md#reviewing-mxu-abstractions) · [AMD adapter](ext/AMDGPUExt.jl) · [Current validation results](draft_pr.md#testing)
+[MXU abstraction guidelines](MXU.md#reviewing-mxu-abstractions) · [AMD adapter](ext/AMDGPUExt.jl) · [Current validation results](draft_pr.md#hardware-and-testing)
 
 Use the `er/tensorcore` revision containing the MXU implementation. The caller declares
 `work = @mxumem (TA, TC) (M, N, K)`, selects the regions and loops over its K tiles.
@@ -36,8 +36,14 @@ export JULIA_PROJECT="$(mktemp -d "$PWD/tmp/amd-env.XXXXXX")"
 export JULIA_NUM_PRECOMPILE_TASKS=1 JULIA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 julia -e 'using Pkg; Pkg.develop([PackageSpec(path=pwd()), PackageSpec(path=joinpath(pwd(), "lib", "KernelInterface"))])'
 julia -e 'using Pkg; Pkg.add(url="https://github.com/JuliaGPU/AcceleratedKernels.jl", rev="main")'
-julia .buildkite/develop_backend.jl https://github.com/JuliaGPU/AMDGPU.jl tb/mfma-cdna
+julia .buildkite/develop_backend.jl https://github.com/JuliaGPU/AMDGPU.jl main
 ```
+
+This branch is on KernelInterface 0.4, and AMDGPU.jl's `main` has
+[AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284). No AMD GPU has run this tree since the
+rebase onto `main`. MI210, MI250 and MI350X ran the KernelInterface 0.5 integration on 2026-12-18, and MI300X
+is queued for it. That integration, with its own setup, is now on the branch `er/tensorcores_intel_ki05`.
+[Dependencies](draft_pr.md#dependencies)
 
 ## Verify the numerical result and the instruction
 
@@ -91,9 +97,9 @@ end
 
 The C layout moved into `mxu_operand(cfg, Val(:c), lane)` and the lane is read once per layout
 through `mxu_lane`. The AMD layouts were compared with the previous formulas on a host without a
-GPU, and MI210, MI250, MI300X and MI350X have run them. Every MFMA multiply now calls `MFMA_CDNA.mma` from
-[AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284). The setup above uses that PR's
-branch, which wraps FP16, BF16 and FP32 inputs from `faef774`. No RDNA 3 card has run the adapter.
+GPU, and MI210, MI250, MI300X and MI350X have run them on KernelInterface 0.4. Every MFMA multiply now calls
+`MFMA_CDNA.mma` from [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284), which wraps FP16, BF16
+and FP32 inputs and is merged as `9f6f54b`. No RDNA 3 card has run the adapter.
 
 The shared suite covers all eight global/shared placements of A, B and C, full and clipped
 tiles, repeated updates, strided views, workgroup geometry and precision selection. The ROCm
@@ -112,7 +118,7 @@ Record the revision and working changes, Julia, AMDGPU and ROCm versions, GPU mo
 `gfx` target and wave width. Include pass/fail counts, the instruction for each native
 precision pair, the benchmark table and missing coverage. On a mismatch, keep the input,
 first differing coordinate and generated code with the job log. Report fallback and
-native results separately. [PR testing and results](draft_pr.md#testing)
+native results separately. [PR testing and results](draft_pr.md#hardware-and-testing)
 
 The same public kernel and numerical suite are the entry points on other devices. The
 PR records the NVIDIA paths tested and what Metal, Intel XMX, OpenCL and PoCL CPU matrix
