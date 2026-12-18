@@ -9,7 +9,9 @@ extension selects the 16×8×16 `mma.sync` warp fragment. `wgmma` is not impleme
    GPU runs on the destination cluster, one Julia process at a time. Follow the CUDA CI
    recipe for this checkout and `lib/KernelInterface`, and add cuBLAS. Precompile CUDA on a
    node with the NVIDIA driver, because CUDA.jl selects its toolkit at that moment. Record
-   `CUDA.versioninfo()`, the GPU name and the compilation target. [CI setup](.buildkite/pipeline.yml#L15)
+   `CUDA.versioninfo()`, the GPU name and the compilation target. The recipe develops the
+   `tb/ki-0.5` branches, because this branch needs KernelInterface 0.5. No NVIDIA GPU has run
+   it since that change. [CI setup](.buildkite/pipeline.yml#L15) · [Dependencies](draft_pr.md#dependencies)
 2. **Correctness.** Run the shared suite below from the checkout root. On an H100 it
    requires `mma.sync` and no `tcgen05` in the PTX of every register path.
 3. **Throughput.** Run the dense benchmark. It checks every launch against a seeded CPU

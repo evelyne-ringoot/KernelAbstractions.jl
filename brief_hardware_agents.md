@@ -35,9 +35,16 @@ mkdir -p ./tmp
 export JULIA_PROJECT="$(mktemp -d "$PWD/tmp/amd-env.XXXXXX")"
 export JULIA_NUM_PRECOMPILE_TASKS=1 JULIA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 julia -e 'using Pkg; Pkg.develop([PackageSpec(path=pwd()), PackageSpec(path=joinpath(pwd(), "lib", "KernelInterface"))])'
-julia -e 'using Pkg; Pkg.add(url="https://github.com/JuliaGPU/AcceleratedKernels.jl", rev="main")'
-julia .buildkite/develop_backend.jl https://github.com/JuliaGPU/AMDGPU.jl tb/mfma-cdna
+julia -e 'using Pkg; Pkg.add([PackageSpec(; url="https://github.com/JuliaGPU/$name.jl", rev="tb/ki-0.5") for name in ("AcceleratedKernels", "GPUArrays")])'
+git clone --quiet --branch tb/ki-0.5 https://github.com/JuliaGPU/AMDGPU.jl ./tmp/AMDGPU.jl
+git -C ./tmp/AMDGPU.jl -c user.name=ci -c user.email=ci@localhost pull --quiet --no-rebase --no-edit origin main
+julia .buildkite/develop_backend.jl "$PWD/tmp/AMDGPU.jl" tb/ki-0.5
 ```
+
+This branch needs KernelInterface 0.5, so every package above comes from its `tb/ki-0.5` branch. AMDGPU.jl
+also needs [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284), which is merged into `main`
+but not into `tb/ki-0.5`. The two branches merge without conflict. No AMD GPU has run the merge.
+[Dependencies](draft_pr.md#dependencies)
 
 ## Verify the numerical result and the instruction
 
@@ -91,9 +98,9 @@ end
 
 The C layout moved into `mxu_operand(cfg, Val(:c), lane)` and the lane is read once per layout
 through `mxu_lane`. The AMD layouts were compared with the previous formulas on a host without a
-GPU, and MI210, MI250, MI300X and MI350X have run them. Every MFMA multiply now calls `MFMA_CDNA.mma` from
-[AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284). The setup above uses that PR's
-branch, which wraps FP16, BF16 and FP32 inputs from `faef774`. No RDNA 3 card has run the adapter.
+GPU, and MI210, MI250, MI300X and MI350X have run them on KernelInterface 0.4. Every MFMA multiply now calls
+`MFMA_CDNA.mma` from [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284), which wraps FP16, BF16
+and FP32 inputs and is merged as `9f6f54b`. No RDNA 3 card has run the adapter.
 
 The shared suite covers all eight global/shared placements of A, B and C, full and clipped
 tiles, repeated updates, strided views, workgroup geometry and precision selection. The ROCm
