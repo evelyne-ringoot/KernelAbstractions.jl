@@ -344,6 +344,9 @@ The branch is on KernelInterface 0.4 and does not load with the released backend
 - **Sparse multiplies.** NVIDIA's `mma.sp` and the sparse forms of `wgmma` and `tcgen05.mma`
   take A without its zeros, which are half of every row, and the positions of the kept values
   as extra inputs. AMD's `smfmac` is sparse as well. No backend package wraps them.
+- **Block-scaled multiplies.** NVIDIA's block-scale forms of `mma.sync` and `tcgen05.mma` and
+  Intel's `bdpas` take values that share one multiplier per block, and the multipliers of A and
+  B as extra arguments. No backend package wraps them.
 - **More AMD instructions.** The adapter calls three MFMA instructions, and better performance
   needs more: MI350X has 16×16×32 for FP16 and BF16, twice the K per instruction. A fork branch
   of AMDGPU.jl wraps 32 dense MFMA instructions, each run on hardware. Neither AMDGPU.jl nor

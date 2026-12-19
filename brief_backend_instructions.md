@@ -70,7 +70,6 @@ Every multiply instruction CUDA.jl lacks, with the lowest compute capability tha
 | `mma.sync` | FP8 E4M3, E5M2 → FP32 | 16×8×32 | sm_89 | datatype NA |
 | `mma.sync` | FP8 E4M3, E5M2 → FP16 or FP32 | 16×8×16, and FP16 at 16×8×32 | sm_89 by the PTX note and LLVM, not assembled | datatype NA |
 | `mma.sync` `kind::f8f6f4` | FP8, FP6, FP4 → FP16 or FP32 | 16×8×32 | sm_120a, sm_120f | datatype NA |
-| `mma.sync` block scale | MX FP8, FP6, FP4 → FP32 | 16×8×32, and FP4 at 16×8×64 | sm_120a, sm_120f | datatype NA, and needs the scale factors of A and B as two more inputs |
 | `wgmma.mma_async` | FP16 → FP16 or FP32, BF16 → FP32 | 64×N×16, N from 8 to 256 | sm_90a | add (as PTX text, LLVM has no function for it) |
 | `wgmma.mma_async` | TF32 → FP32 | 64×N×8, N from 8 to 256 | sm_90a | add (as PTX text, LLVM has no function for it) |
 | `wgmma.mma_async` | S8, U8 → S32, same or mixed sign, with `.satfinite` | 64×N×32, N of 8, 16, 24, 32, then steps of 16 | sm_90a | add (as PTX text, LLVM has no function for it) |
@@ -80,21 +79,24 @@ Every multiply instruction CUDA.jl lacks, with the lowest compute capability tha
 | `tcgen05.mma` | FP16 → FP16, BF16 → FP32, TF32 → FP32 | M of 64 or 128, N from 8 to 256 | sm_100a, sm_110a | add |
 | `tcgen05.mma` | S8, U8 → S32 | M of 64 or 128, N of 8, 16, 24, 32, then steps of 16 | sm_100a, sm_110a | add |
 | `tcgen05.mma` | FP8, FP6, FP4 → FP16 or FP32 | M of 64 or 128, N from 8 to 256 | sm_100a, sm_110a | datatype NA |
-| `tcgen05.mma` block scale | MX FP8, FP6, FP4 → FP32 | M of 128, N from 8 to 256 | sm_100a, sm_110a | datatype NA, and needs the scale factors of A and B as two more inputs |
 
 `wmma` TF32 16×16×8 and FP64 8×8×4 are on `main` and not yet in a release.
 
-Future work, not in this task. These are not dense multiplies, so they are not in the table:
+Future work, not in this task and not in the table, because the call differs from a plain dense multiply:
 
 - **Sparse multiplies.** `mma.sp` and `mma.sp::ordered_metadata` from sm_80, for FP16, BF16,
   TF32, S8 and U8 at 16×8 with twice the K of the dense forms, and the sparse forms of
   `wgmma.mma_async` and `tcgen05.mma`. A is stored without its zeros, which are half of every
   row, so the call needs their positions as two more inputs: a 32-bit word and a constant.
 - **Fragment loads and stores.** `ldmatrix`, `stmatrix` and `movmatrix`.
+- **Block-scaled multiplies.** `mma.sync` block scale for MX FP8, FP6 and FP4 → FP32 at 16×8×32,
+  and FP4 at 16×8×64, on sm_120a and sm_120f, and `tcgen05.mma` block scale with M of 128 on
+  sm_100a and sm_110a. Each block of values shares one multiplier, stored apart from the values,
+  and the instruction takes the multipliers of A and of B as extra arguments. Also `datatype NA`.
 
-[Both in the PR draft's future extensions](draft_pr.md#future-extensions)
+[All three in the PR draft's future extensions](draft_pr.md#future-extensions)
 
-Notes on the table:
+Notes on the table (for the agent implementing this):
 
 - **Intrinsics new in LLVM 22.** FP64 at 16×8×K, `tcgen05.mma` and every FP8, FP6 and FP4 form.
   A `ccall(..., llvmcall, ...)`, as `WMMA` and KA's `mma.sync` code use, fails for them on Julia
@@ -126,7 +128,8 @@ for M in 1, 2, 4 and 8, the only values IGC accepts. Derive the mangled `__spirv
 name from the register types.
 [Present wrapper](https://github.com/JuliaGPU/oneAPI.jl/blob/78fb960f28c16f731ab1500978108beddd4785b8/src/device/matrix.jl)
 
-Every `dpas` form oneAPI.jl lacks. It has FP16 → FP32 at 8×16×16 on Xe-HPC only:
+oneAPI.jl offers one form of `dpas` today: FP16 → FP32 at 8×16×16, on Xe-HPC, the Max 1550's
+generation. The table lists every other form:
 
 | A, B → C | M×N×K | Hardware | Do |
 | --- | --- | --- | --- |
@@ -146,8 +149,17 @@ Every `dpas` form oneAPI.jl lacks. It has FP16 → FP32 at 8×16×16 on Xe-HPC o
 | `dpasw` | 2, 4 or 8 ×8×K | Xe-HPG, Arc A-series | device NA (Arc A-series), SPIR-V missing |
 | FP8 E4M3, E5M2 → FP32 or BF16 | 1, 2, 4 or 8 ×16×32 | Xe3P | device NA (Xe3P), datatype NA |
 | FP4 → FP32 or BF16 | 1, 2, 4 or 8 ×16×64 | Xe3P, Crescent Island only | device NA (Xe3P), datatype NA |
-| `bdpas`, block scaled FP8, FP4, FP16 or BF16 | 8×16×32, 8×16×64, 8×16×16 | Xe3P | device NA (Xe3P), datatype NA, SPIR-V missing (experimental), and needs the scale factors of A and B as two more inputs |
 | S2, U2 → S32, and mixed widths of 8, 4 and 2 bits | K = 32 or 64 | Xe-HPG, Xe-HPC, Xe2, Xe3 | datatype NA, SPIR-V missing for S2 and U2 |
+
+Future work, not in this task and not in the table, because the call differs from a plain dense multiply:
+
+- **Block-scaled `bdpas`.** FP8, FP4, FP16 or BF16 at 8×16×32, 8×16×64 and 8×16×16 on Xe3P. Each
+  block of values shares one multiplier, stored apart from the values, and the instruction
+  takes the multipliers of A and of B as extra arguments. Also `device NA (Xe3P)`, `datatype NA`
+  and `SPIR-V missing (experimental)`.
+  [Future extensions in the PR draft](draft_pr.md#future-extensions)
+
+Notes on the table (for the agent implementing this):
 
 - **Limits of the setup.** oneAPI.jl offers a form only on Linux, with its `ONEAPI_LTS` switch
   off, on Xe-HPC, with compute runtime build 33578 or later, in a kernel launched with
