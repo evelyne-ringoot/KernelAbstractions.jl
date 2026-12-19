@@ -139,25 +139,31 @@ FP16 tensor peak.
 <tr><td>4096×4096</td><td align="right">157.7</td><td align="right">19,633.7</td><td align="right">567.1</td><td align="right">38.7</td><td align="right">9.3</td><td align="right">10.8</td></tr>
 <tr><td rowspan="2">Max 1550, one stack</td><td rowspan="2" align="right">26.2</td><td rowspan="2" align="right">419.4</td><td>512×512</td><td align="right">58.4</td><td align="right">153.3</td><td align="right">120.7</td><td align="right">1.1</td><td align="right">6.7</td><td align="right">0.53</td></tr>
 <tr><td>4096×4096</td><td align="right">5,419.9</td><td align="right">72,725.7</td><td align="right">2,992.3</td><td align="right">6.0</td><td align="right">7.2</td><td align="right">11.0</td></tr>
-<tr><td rowspan="2">MI210</td><td rowspan="2" align="right">22.6</td><td rowspan="2" align="right">181.0</td><td>512×512</td><td align="right">45.0</td><td align="right">92.7</td><td align="right">79.5</td><td align="right">3.3</td><td align="right">12.8</td><td align="right">1.9</td></tr>
-<tr><td>4096×4096</td><td align="right">3,564.1</td><td align="right">37,576.6</td><td align="right">3,673.1</td><td align="right">21.3</td><td align="right">16.2</td><td align="right">20.7</td></tr>
-<tr><td rowspan="2">MI250, one die</td><td rowspan="2" align="right">22.6</td><td rowspan="2" align="right">181.0</td><td>512×512</td><td align="right">44.1</td><td align="right">98.0</td><td align="right">75.3</td><td align="right">3.4</td><td align="right">12.1</td><td align="right">2.0</td></tr>
-<tr><td>4096×4096</td><td align="right">3,652.5</td><td align="right">40,406.3</td><td align="right">3,752.9</td><td align="right">20.8</td><td align="right">15.1</td><td align="right">20.2</td></tr>
+<tr><td rowspan="2">MI210</td><td rowspan="2" align="right">22.6</td><td rowspan="2" align="right">181.0</td><td>512×512</td><td align="right">40.1</td><td align="right">90.2</td><td align="right">65.6</td><td align="right">3.7</td><td align="right">13.2</td><td align="right">2.3</td></tr>
+<tr><td>4096×4096</td><td align="right">1,187.3</td><td align="right">37,934.1</td><td align="right">3,671.2</td><td align="right">64.0</td><td align="right">16.0</td><td align="right">20.7</td></tr>
+<tr><td rowspan="2">MI250, one die</td><td rowspan="2" align="right">22.6</td><td rowspan="2" align="right">181.0</td><td>512×512</td><td align="right">39.5</td><td align="right">96.8</td><td align="right">63.9</td><td align="right">3.8</td><td align="right">12.3</td><td align="right">2.3</td></tr>
+<tr><td>4096×4096</td><td align="right">1,205.5</td><td align="right">39,261.2</td><td align="right">3,756.6</td><td align="right">63.0</td><td align="right">15.5</td><td align="right">20.2</td></tr>
 <tr><td rowspan="2">MI300X</td><td rowspan="2" align="right">163.4</td><td rowspan="2" align="right">1,307.4</td><td>512×512</td><td align="right">24.9</td><td align="right">36.5</td><td align="right">39.8</td><td align="right">0.82</td><td align="right">4.5</td><td align="right">0.52</td></tr>
 <tr><td>4096×4096</td><td align="right">1,207.2</td><td align="right">9,865.3</td><td align="right">907.6</td><td align="right">8.7</td><td align="right">8.5</td><td align="right">11.6</td></tr>
-<tr><td rowspan="2">MI350X</td><td rowspan="2" align="right">144.2</td><td rowspan="2" align="right">2,300</td><td>512×512</td><td align="right">20.3</td><td align="right">35.1</td><td align="right">37.8</td><td align="right">0.57</td><td align="right">5.3</td><td align="right">0.31</td></tr>
-<tr><td>4096×4096</td><td align="right">1,183.0</td><td align="right">10,026.2</td><td align="right">917.8</td><td align="right">5.1</td><td align="right">9.5</td><td align="right">6.5</td></tr>
+<tr><td rowspan="2">MI350X</td><td rowspan="2" align="right">144.2</td><td rowspan="2" align="right">2,300</td><td>512×512</td><td align="right">24.4</td><td align="right">34.5</td><td align="right">32.5</td><td align="right">0.48</td><td align="right">5.4</td><td align="right">0.36</td></tr>
+<tr><td>4096×4096</td><td align="right">183.9</td><td align="right">9,745.7</td><td align="right">890.2</td><td align="right">32.5</td><td align="right">9.8</td><td align="right">6.7</td></tr>
 <tr><td>H100</td><td align="right">67</td><td align="right">989.5</td><td colspan="7" align="center">pending</td></tr>
 </table>
 
 - **Above the FP32 peak.** At 4096² the tensor kernel reaches 242 TFLOP/s on B200 and
   45.93 TFLOP/s on Max 1550, where the FP32 peaks are 75 and 26.2 TFLOP/s.
-- **FP32 vendor GEMMs.** oneMKL reaches 97% of the Max 1550's FP32 peak at 4096². rocBLAS runs
-  FP32 MFMA, whose peak on MI210 is 45.3 TFLOP/s.
+- **rocBLAS is faster.** With the same FP16 inputs, rocBLAS takes a third of the tensor kernel's
+  time at 4096² on MI210 and MI250 and a fifth on MI350X. At 512² it is 1.3 to 1.6 times as fast.
+  [More AMD instructions](#future-extensions)
+- **FP32 vendor GEMMs.** The vendor column is an FP32 GEMM on Max 1550 and MI300X. oneMKL reaches
+  97% of the Max 1550's FP32 peak at 4096². rocBLAS in FP32 selects FP32 MFMA kernels and takes
+  3,523.3 µs on MI210, 3,659.5 µs on MI250 and 1,190.5 µs on MI350X at 4096², about the tensor
+  kernel's time on the first two.
 - **KernelInterface 0.5 at 512².** With #990, constructing a kernel whose workgroup size is a
   run-time value takes 8.4 µs instead of 0.9 µs, and the example constructs its kernel on every
-  call. The MI210, MI250 and MI350X rows were measured on 0.5 and include it. On 0.5, 512² took 5
-  to 10 µs longer on MI350X and Max 1550, where it took 130.2 µs, and 3,000.6 µs at 4096².
+  call. Every row here is on 0.4. On 0.5 the tensor kernel took 5 to 14 µs longer at 512²: 79.5 µs
+  on MI210, 75.3 µs on MI250, 37.8 µs on MI350X and 130.2 µs on Max 1550. At 4096² it was within
+  3%: 3,000.6 µs on Max 1550.
 
 ### Method
 
@@ -166,8 +172,11 @@ FP16 tensor peak.
   exactly against a CPU reference.
 - **Kernels.** The tensor kernel is `optimized_matmul!`, which keeps C in the workgroup across
   256-wide K panels. Previous KA is its 16×16 shared-memory kernel with the final store changed
-  to `+=`. The vendor GEMM is cuBLAS with `CUBLAS_COMPUTE_32F` and α=β=1 on NVIDIA. oneMKL and
-  AMDGPU.jl's rocBLAS have no FP16 GEMM, so on Intel and AMD it multiplies the same values in FP32.
+  to `+=`. The vendor GEMM is cuBLAS with `CUBLAS_COMPUTE_32F` and α=β=1 on NVIDIA. On MI210,
+  MI250 and MI350X it is rocBLAS's `gemm_ex!` with FP16 A and B, an FP32 C and α=β=1. On MI210
+  and MI250 it selects FP16 MFMA kernels, and on MI350X rocBLAS passes it to hipBLASLt. The
+  MI300X row is rocBLAS in FP32, and its run with FP16 inputs is queued. oneMKL has no FP16
+  GEMM, so on Intel it multiplies the same values in FP32.
   [Tensor kernel](examples/tensor_matmul_optimized.jl) · [Previous KA kernel](examples/performant_matmul.jl) · [Benchmark](examples/tensor_matmul_benchmark.jl)
 - **Devices.** One Level Zero device is one of the Max 1550's two stacks. One MI250 device is one
   of the card's two dies.
@@ -196,12 +205,11 @@ The first two rows are the example's defaults, which need no keywords.
 | RTX PRO 6000 Server | Julia 1.13.3, CUDACore 6.5.1, driver 620.70.06, `ptxas` 13.5.37, cuBLAS 13.8.0, `sm_120a` | 0.4 | before the whole-block reads |
 | B200 | Julia 1.13.3, CUDACore 6.6.0, driver 620.70.06, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_100a` | 0.4 | `2688230`, 2026-12-14, faster of two runs |
 | Max 1550, one stack | Julia 1.13.3, oneAPI.jl `main` at `7638c9a` with the [edit](#dependencies), oneMKL 2026.2.0, Intel compute runtime 25.18.33578 | 0.4 | `5cbaa45`, 2026-12-18, second of two runs |
-| MI210, MI250, MI350X | Julia 1.13.4, AMDGPU.jl `main` at `75a860b` merged with `tb/ki-0.5`, ROCm 10.2.1, rocBLAS 5.8.0 | 0.5 | `77ffab3`, 2026-12-18, fastest of two runs, one run on MI250 |
+| MI210, MI250, MI350X | Julia 1.13.4, AMDGPU.jl `main` at `96c2802`, ROCm 10.2.1, rocBLAS 5.8.0 | 0.4 | `9fa97d8`, 2026-12-18, each cell the faster of two runs, one run of the two KA columns on MI250 |
 | MI300X | Julia 1.13.4, AMDGPU.jl 2.13.1 with #1284, ROCm 10.2.1, rocBLAS 5.8.0 | 0.4 | `0dc14c8`, 2026-12-15 |
 
-The Max 1550 ran this branch after the rebase onto `main` on 2026-12-18. The other revisions are from
-before it, and the rebase changed no file of this PR. The rows on KernelInterface 0.5 ran with #990
-merged, which this branch no longer includes.
+The Max 1550, MI210, MI250 and MI350X ran this branch after the rebase onto `main` on 2026-12-18. The
+other revisions are from before it, and the rebase changed no file of this PR.
 [Dependencies](#dependencies)
 
 ### Peak rates
@@ -225,9 +233,9 @@ per Xe-core times 64 Xe-cores and 1.6 GHz. One MI250 die is half the card.
 - **H100 and RTX 4060.** Not run and not timed. [H100 handoff](brief_h100.md)
 - **RTX PRO 6000.** Needs a rerun of the suite: it passed 196 checks before the last view checks
   were added.
-- **This tree.** Only the Max 1550 has run the branch as it is now, rebased onto `main` and
-  without #990. The other device results are from before the rebase or from the tree with #990.
-  The docs build has not run on it either.
+- **This tree.** The Max 1550, MI210, MI250 and MI350X have run the branch as it is now, rebased
+  onto `main` and without #990. The NVIDIA and MI300X results are from before the rebase, and the
+  MI300X run is queued, with rocBLAS on FP16 inputs. The docs build has not run on it either.
 - **KernelInterface 0.5.** NVIDIA and MI300X have run only on 0.4. The MI300X run is queued.
 - **RDNA 3.** Compiled for gfx1100, never run.
 - **Upstream.** #990 is open, and the oneAPI.jl and AMDGPU.jl PRs are merged but not released.
@@ -240,7 +248,7 @@ The branch is on KernelInterface 0.4 and does not load with the released backend
 | Needs | State | Revision used |
 | --- | --- | --- |
 | `dpas`: [oneAPI.jl#815](https://github.com/JuliaGPU/oneAPI.jl/pull/815) | merged, not released | `main` at `7638c9a` |
-| MFMA: [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284) | merged, not released | `main` at `75a860b` |
+| MFMA: [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284) | merged, not released | `main` at `96c2802` |
 | 16-lane kernels on Max 1550: an edit of oneAPI.jl, or KernelInterface 0.5 | declined upstream, or open | both ran, see below |
 
 - **Why Intel needs more.** `dpas` needs a kernel compiled for 16 lanes, which line 38 of the
@@ -278,8 +286,8 @@ The branch is on KernelInterface 0.4 and does not load with the released backend
   map(s -> (s[1], first(KI.sub_group_sizes(b)), s[3]), shapes())   # becomes
   ```
 
-  The fork's branch `er/tensorcores_intel_ki05` has this integration, and the rows on 0.5 under
-  [Method](#method) ran it. Every backend then needs its `tb/ki-0.5` branch (CUDA.jl at `b4c8e14`), and
+  The fork's branch `er/tensorcores_intel_ki05` has this integration, which the Max 1550, MI210,
+  MI250 and MI350X ran on 2026-12-18. Every backend then needs its `tb/ki-0.5` branch (CUDA.jl at `b4c8e14`), and
   so do GPUArrays.jl and AcceleratedKernels.jl. Those branches lack the two merged PRs, so Intel and
   AMD need `main` merged with `tb/ki-0.5` (oneAPI.jl at `4d7028c`, AMDGPU.jl at `187724b`). oneAPI.jl's
   merge has one conflict, in `Project.toml`: keep `main`'s `[weakdeps]` and `[extensions]` and the
@@ -348,7 +356,8 @@ The branch is on KernelInterface 0.4 and does not load with the released backend
   Intel's `bdpas` take values that share one multiplier per block, and the multipliers of A and
   B as extra arguments. No backend package wraps them.
 - **More AMD instructions.** The adapter calls three MFMA instructions, and better performance
-  needs more: MI350X has 16×16×32 for FP16 and BF16, twice the K per instruction. A fork branch
+  needs more: MI350X has 16×16×32 for FP16 and BF16, twice the K per instruction, and rocBLAS's
+  kernel for 4096² on MI210 uses 32×32×8. A fork branch
   of AMDGPU.jl wraps 32 dense MFMA instructions, each run on hardware. Neither AMDGPU.jl nor
   this PR has them yet.
   [Fork branch](https://github.com/evelyne-ringoot/AMDGPU.jl/tree/er/mfma-cdna-extensions) · [Its test report](https://github.com/evelyne-ringoot/AMDGPU.jl/blob/er/mfma-cdna-extensions/MFMA_CDNA_TEST_REPORT.md)
