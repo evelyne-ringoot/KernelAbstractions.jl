@@ -40,9 +40,9 @@ julia .buildkite/develop_backend.jl https://github.com/JuliaGPU/AMDGPU.jl main
 ```
 
 This branch is on KernelInterface 0.4, and AMDGPU.jl's `main` has
-[AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284). MI210, MI250 and MI350X ran this tree on
-2026-12-18 with AMDGPU.jl `main` at `96c2802`, and MI300X is queued. The same three ran the KernelInterface 0.5
-integration earlier that day, and MI300X is queued for it too. That integration, with its own setup, is now on the branch `er/tensorcores_intel_ki05`.
+[AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284). MI210, MI250, MI300X and MI350X ran this tree on
+2026-12-18 with AMDGPU.jl `main` at `96c2802`. The same four ran the KernelInterface 0.5
+integration that day. That integration, with its own setup, is now on the branch `er/tensorcores_intel_ki05`.
 [Dependencies](draft_pr.md#dependencies)
 
 ## Verify the numerical result and the instruction
