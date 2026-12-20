@@ -19,11 +19,11 @@ To add matrix instructions to CUDA.jl or oneAPI.jl, follow the
 
 # Branch history
 
-`er/tensorcores_intel` was rebased onto `main` at `1a27f98` on 2026-12-18. Later that day it was
-reset to KernelInterface 0.4: the merge of KernelAbstractions.jl#990 and the port to it moved to
-`er/tensorcores_intel_ki05`, which starts at the previous tip `2423bb6`. Use that branch for runs on
-KernelInterface 0.5.
+Work on `er/tensorcores`. On 2026-12-19 it was replaced by `er/tensorcores_intel` at `d387292` plus
+the API change `3572f57`; `er/tensorcores_intel` stops at `d387292`. `er/tensorcores_intel_ki05` holds
+the KernelInterface 0.5 port.
 
-In an older clone, run `git fetch` and `git reset --hard origin/er/tensorcores_intel`. To keep
-unpushed commits, run `git rebase --onto origin/er/tensorcores_intel 2423bb6` instead, or with
-`8de06e7` in a clone from before the rebase. Do not merge the histories.
+In an older clone, run `git fetch` and `git switch -C er/tensorcores origin/er/tensorcores`. To keep
+unpushed commits from `er/tensorcores_intel`, run `git rebase origin/er/tensorcores` on them. Commits
+based on the old `er/tensorcores` (`9b93bba`) need `git rebase --onto origin/er/tensorcores 9b93bba`.
+Do not merge the histories.
