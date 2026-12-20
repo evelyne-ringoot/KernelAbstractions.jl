@@ -143,12 +143,15 @@ A layout depends only on `cfg` and `lane`, so the shared suite checks on the hos
 cover every shape of `mxu_shapes`. KA numbers lanes by local index. Define `mxu_lane(cfg)` to
 read the lane from the hardware instead.
 
-For a native instruction, KA chooses the reads of A and B once per K loop. When every
-instruction tile of every K step lies inside both operands, the loop reads them without bounds
-checks. Clipped tiles, partial K steps and the software path keep the zero-filling reads. A register that holds consecutive rows of one
+For a native instruction, each load of A or B chooses its reads once. When the region holds
+the declared K and every instruction tile lies inside it, the load reads without bounds
+checks. Clipped tiles, short regions and the software path keep the zero-filling reads. A register that holds consecutive rows of one
 column can give `MXUColumn(col)` as its position. Once `mxu_dense(X)` returns an `MXUDense`
 for the backend's device matrix, KA loads such a register with one vector load from 4-byte
 aligned operands. Intel XMX uses this for both operands.
+
+An area keeps, for each piece of its unit, the value that the load or `mxu_muladd` returned,
+in private storage that `@kernel` allocates. These values must be `isbits`.
 
 The register schedule assigns pieces to consecutive groups of lanes. Different
 subgroups can receive different numbers of pieces. An adapter using subgroup
@@ -158,7 +161,7 @@ instructions needs the layout and participation guarantees described by
 A target that requires workgroup-wide convergence can implement the whole-workgroup
 operation below and issue its instructions in the same order in every subgroup.
 
-A whole-workgroup instruction uses the same K loop. On B200 every warp participates in each step.
+A whole-workgroup instruction uses the same area operations. On B200 every warp participates in each step.
 
 | Hook | B200 implementation |
 | --- | --- |
@@ -167,6 +170,7 @@ A whole-workgroup instruction uses the same K loop. On B200 every warp participa
 | `mxu_operation(work)`, `mxu_width`, `mxu_index`, `mxu_count` | Give KA the operation and its `(rows, columns, K_step)`. The whole workgroup owns one output piece. |
 | `mxu_operand(work, side)` | Describes the A or B panel and its shared matrix. The matrix's indexing defines the layout for KA's bounded cooperative copy. |
 | `mxu_load_c(work, C, i, j)`, `mxu_store!(work, C, i, j, acc)` | Transfer C between the caller's view and tensor memory. The accumulator carries its address and completion phase. |
+| `mxu_initial(work, side)`, `mxu_wait(work)` | Name the panels and the reserved TMEM columns as the areas `@mxumem` returns, and wait for the calling work-item's asynchronous copies in `mxu_synchronize`. |
 | `mxu_muladd(work, a, b, acc)` | Wait for both prepared operands, issue the native multiply and return the updated accumulator. |
 
 An optional `mxu_load_operand(dest, X, i, j)` can issue an asynchronous copy for eligible

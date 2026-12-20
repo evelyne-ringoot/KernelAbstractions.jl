@@ -110,11 +110,10 @@ macro ptx(asm, args...)
     return esc(:(@asmcall($asm, $constraints, true, Cvoid, Tuple{$(types...)}, $(args...))))
 end
 
-# The K terms staged per panel for a validated tile and workgroup size, or nothing.
+# A panel holds the declared K, in whole K16 steps up to 128, for a validated tile and workgroup size.
 function sm100_depth(M, N, K, items)
-    (M, N, K) == (64, 64, 64) && return 16  # leaves room for the caller's shared operands
-    (M, N, items) == (64, 64, 256) && return 128
-    return (M, N, items) in ((128, 128, 256), (128, 256, 256), (128, 256, 384)) ? 32 : nothing
+    iszero(K % 16) && K <= 128 || return nothing
+    return (M, N) == (64, 64) || (M, N, items) in ((128, 128, 256), (128, 256, 256), (128, 256, 384)) ? K : nothing
 end
 
 function supports_tcgen05()
@@ -275,8 +274,10 @@ end
 # This whole-workgroup owner performs each phase of KA's common output loop.
 # Every work-item loads the same operand pair and observes each panel barrier.
 @inline KA.mxu_operation(work::SM100Workspace) = (work, geometry(work.cfg))
-@inline function mxu_load_c(work::SM100Workspace{M, N, K, TA, TC}, C, i, j) where {M, N, K, TA, TC}
-    base, phase = @inbounds work.storage.control[1], work.storage.control[2]
+@inline mxu_load_c(work::SM100Workspace, C, i, j) = mxu_load_c(work, C, i, j, KA.mxu_initial(work, Val(:c)))
+# The barrier phase comes from the area, which tracks every multiply since entry.
+@inline function mxu_load_c(work::SM100Workspace{M, N, K, TA, TC}, C, i, j, old::NamedTuple) where {M, N, K, TA, TC}
+    base, phase = old.base, old.phase
     full = full_c(C, work.cfg)
     active, chunks = c_chunks(work, base)
     if active  # surplus warps still stage operands and participate in workgroup barriers
@@ -290,6 +291,10 @@ end
 end
 @inline mxu_operand(work::SM100Workspace, ::Val{:a}) = work.storage.a
 @inline mxu_operand(work::SM100Workspace, ::Val{:b}) = work.storage.b
+# The areas are the two panels and the reserved TMEM columns.
+@inline KA.mxu_initial(work::SM100Workspace, side::Union{Val{:a}, Val{:b}}) = mxu_operand(work, side)
+@inline KA.mxu_initial(work::SM100Workspace, ::Val{:c}) = (; base = @inbounds(work.storage.control[1]), phase = @inbounds(work.storage.control[2]))
+@inline KA.mxu_wait(::SM100Workspace) = (CG.pipeline_commit(); CG.pipeline_wait_prior(Val(0)); nothing)
 @inline function mxu_muladd(work::SM100Workspace, a::SM100Panel, b::SM100Panel, c::NamedTuple)
     CG.pipeline_commit()
     CG.pipeline_wait_prior(Val(0))
@@ -310,9 +315,6 @@ end
     return (; c.base, phase = c.phase ⊻ UInt32(1))
 end
 @inline function mxu_store!(work::SM100Workspace{M, N, K, TA, TC}, C, i, j, acc::NamedTuple) where {M, N, K, TA, TC}
-    if KI.get_local_id().x == 1
-        @inbounds work.storage.control[2] = acc.phase
-    end
     active, chunks = c_chunks(work, acc.base)
     active || return nothing
     full = full_c(C, work.cfg)

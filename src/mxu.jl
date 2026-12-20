@@ -28,7 +28,7 @@ end
 mxu_instruction(backend::Backend, tile, items, declarations) = mxu_register_instruction(backend, tile)
 
 function mxu_piece_shape(shape, instruction, factor)
-    return map(shape, instruction, (factor..., 1, 1, 1)[1:3]) do limit, native, repeat
+    return map(shape, instruction, ntuple(i -> Base.get(factor, i, 1), length(shape))) do limit, native, repeat
         repeat > limit ÷ native ? limit : repeat * native
     end
 end
@@ -132,17 +132,9 @@ mxu_words(::Type{T}, R::Type{Tuple{W, Vararg{W, N}}}) where {T, W, N} =
     return reinterpret(R, words)
 end
 
-# A K loop whose reads all lie inside A and B needs no zero-fill. It runs on the regions
-# below, chosen once per loop: a bounds check inside the loop costs registers even when
-# it always passes.
-
-# X, where the caller has checked a block of reads.
-struct MXUWhole{T, X <: AbstractMatrix{T}} <: AbstractMatrix{T}
-    parent::X
-end
-Base.size(X::MXUWhole) = size(X.parent)
-@inline mxu_get(::Type{T}, X::MXUWhole, i, j) where {T} =
-    convert(T, @inbounds X.parent[mxu_indices(X.parent, i, j)...])
+# A K loop whose reads all lie inside A and B and become vector loads runs on the region
+# below, chosen once per loop. Other layouts keep their bounds-checked reads, so a kernel
+# compiles one K loop.
 
 # Dense device memory: the address of its first element and the bytes between its columns.
 struct MXUDense{T, AS} <: AbstractMatrix{T}
@@ -167,10 +159,10 @@ struct MXUColumn{I}
 end
 @inline (column::MXUColumn)(e) = (e, column.col)
 
-# The rows×cols block at (i, j) of X as this lane reads it, or nothing when it leaves X.
+# The rows×cols block at (i, j) of X as this lane reads it with vector loads, or nothing.
 @inline mxu_whole(layout, X, i, j, rows, cols) =
     i + rows - 1 <= size(X, 1) && j + cols - 1 <= size(X, 2) ? mxu_whole(layout, X, i, mxu_dense(X)) : nothing
-@inline mxu_whole(layout, X, i, dense) = MXUWhole(X)
+@inline mxu_whole(layout, X, i, dense) = nothing
 # A vector load is declared 4-byte aligned, which the address, the column stride and the
 # register size must keep. Its 32-bit column product is one multiply on every device.
 @inline function mxu_whole(layout::MXURegisterLayout{T, R, <:MXUColumn}, X, i, D::MXUDense{T}) where {T, R}

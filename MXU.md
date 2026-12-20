@@ -1,9 +1,10 @@
 # MXU development notes
 
-Each workgroup declares `@mxumem (TA, TC) (M,N,K)` and chooses its input and output
-regions. For a sequence of pairs, `mxu_load_c` seeds its accumulator, `mxu_muladd`
-updates it, and `mxu_store!` publishes the result. `mxu_muladd!` combines these steps for one pair.
-[Kernel guide](docs/src/kernels.md) · [API summary](draft_pr.md#proposal) · [Single update](examples/tensor_matmul.jl) · [Accumulator across K tiles](examples/tensor_matmul_optimized.jl) · [Shared C example](examples/tensor_matmul_shared.jl)
+Each workgroup declares `a, b, c = @mxumem (TA, TC) (M,N,K)` and chooses its input and output
+regions. `mxu_load!` puts a region into an area, `mxu_muladd!` adds `a * b` to `c`, and
+`mxu_store!` writes C back. `mxu_synchronize` lets the caller overwrite a loaded region.
+Each call changes its area in place.
+[Kernel guide](docs/src/kernels.md) · [API summary](draft_pr.md#proposal) · [Basic example](examples/tensor_matmul.jl) · [Tunable example](examples/tensor_matmul_optimized.jl) · [Shared C example](examples/tensor_matmul_shared.jl)
 
 ## Reviewing MXU abstractions
 

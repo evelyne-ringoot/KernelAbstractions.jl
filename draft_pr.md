@@ -2,7 +2,7 @@
 
 Draft proposal to integrate tensorcores/matrix-multiply-units, so-called MXUs into KA. Summary: abstract the idea that a matmul is happening within a workgroup through a number of warps in sync of a user-selected number of tiles. Padding of tiles and threads is integrated. All matmul-like units, including the CPU AMX and similar, can fit into that structure, provided the hardware-plugins exist (CPU AMX still needs one), demonstrated through integration of several generations of NVIDIA architecture. Library source grows 11.3% by line count. The fastest precompile took 0.50 s longer than `main`. Five existing kernels generated identical optimized device LLVM.
 
-This is a first proposal draft tested on RTX PRO 6000 Blackwell Server Edition, B200, Intel Max 1550 and AMD MI210, MI250, MI300X and MI350X (RTX 4060 and H100 testing is pending), but the performance is still underwhelming so work in progress. Also there is probably some more abstractions that can be added at the lowest level in the CUDACoreExt, still reviewing. Discussion, comments, ideas, contributions welcome. A lot of the performance relies on writing the kernel in a parametric way, where parameters (tiles) are then optimized by hardware: users can write generic code, and then without hardware-specific knowledge beyond what a tensorcore is, run a parameter search.
+This is a first proposal draft tested on RTX PRO 6000 Blackwell Server Edition, B200, Intel Max 1550 and AMD MI210, MI250, MI300X and MI350X (RTX 4060 and H100 testing is pending), but the performance is still underwhelming so work in progress. The API is still under review and construction. The existing hardware integrations can be extended with more instructions: see the [instruction coverage](#instruction-coverage-of-the-backend-packages) and the [AMDGPU.jl branch](https://github.com/evelyne-ringoot/AMDGPU.jl/tree/er/mfma-cdna-extensions) that wraps 32 MFMA instructions. Discussion, comments, ideas, contributions welcome. A lot of the performance relies on writing the kernel in a parametric way, where parameters (tiles) are then optimized by hardware: users can write generic code, and then without hardware-specific knowledge beyond what a tensorcore is, run a parameter search.
 
 ## Proposal
 
@@ -13,17 +13,19 @@ and the kernel can use it before it is stored. A host GEMM cannot reach that liv
 
 ```julia
 using KernelAbstractions
-using KernelAbstractions: mxu_load_c, mxu_muladd, mxu_store!
+using KernelAbstractions: mxu_load!, mxu_muladd!, mxu_store!
 
 @kernel function accumulate_tile!(C, @Const(A), @Const(B))
-    work = @mxumem (Float16, Float32) (64, 64, 64)
+    a, b, c = @mxumem (Float16, Float32) (64, 64, 8)
     @uniform begin
-        acc = mxu_load_c(work, C)
-        for k in 1:64:size(A, 2)
-            ks = k:min(k + 63, size(A, 2))
-            acc = mxu_muladd(work, view(A, :, ks), view(B, ks, :), acc)
+        mxu_load!(c, C)
+        for k in 1:8:size(A, 2)
+            ks = k:min(k + 7, size(A, 2))
+            mxu_load!(a, view(A, :, ks))
+            mxu_load!(b, view(B, ks, :))
+            mxu_muladd!(c, a, b)
         end
-        mxu_store!(work, C, acc)
+        mxu_store!(C, c)
     end
 end
 
@@ -35,13 +37,14 @@ synchronize(backend)
 @assert all(==(72.0f0), C)
 ```
 
-- `@mxumem (TA, TC) (M, N, K)` declares the **largest product of the whole workgroup**. Inputs
-  are read as `TA` and accumulated in `TC`.
-- `mxu_load_c` loads C once, each `mxu_muladd` adds the product of one pair of A and B regions,
-  and `mxu_store!` writes C back. The user picks the regions of every multiply and how many
-  pairs to accumulate before storing C.
-- `mxu_muladd!(work, C, A, B)` is the short form for a single pair: the three calls in one.
-- `mxu_shape(work)` is the declared tile. Within a workgroup, `mxu_width`, `mxu_index` and
+- `a, b, c = @mxumem (TA, TC) (M, N, K)` declares three work areas for the whole workgroup:
+  an `M×K` block of A, a `K×N` block of B and an `M×N` block of C. Inputs are read as `TA` and
+  accumulated in `TC`. `K` is the step the user chooses; the backend fills it with instruction
+  steps or zero padding.
+- `mxu_load!` puts a region into an area, `mxu_muladd!(c, a, b)` adds `a * b` to `c`, and
+  `mxu_store!(C, c)` writes C back. The user picks every region and how many steps to
+  accumulate before storing C. Before overwriting a loaded region, call `mxu_synchronize(a, b)`.
+- `mxu_shape(c)` is the declared tile. Within a workgroup, `mxu_width`, `mxu_index` and
   `mxu_count` give the threads per unit, the 1-based unit index and the unit count.
 - **Software.** Where the device has no matrix instruction for the requested types, the same
   kernel runs in software. Every work-item computes its part of C in Julia, and KA warns once
@@ -133,10 +136,10 @@ FP16 tensor peak.
 <table>
 <tr><th rowspan="2">GPU</th><th colspan="2">Peak (TFLOP/s)</th><th rowspan="2">Matrix</th><th colspan="3">Time (µs)</th><th colspan="3">Share of peak (%)</th></tr>
 <tr><th>FP32</th><th>FP16 tensor</th><th>Vendor GEMM</th><th>Previous KA</th><th>KA tensor cores</th><th>Vendor GEMM</th><th>Previous KA</th><th>KA tensor cores</th></tr>
-<tr><td rowspan="2">RTX PRO 6000 Server</td><td rowspan="2" align="right">120</td><td rowspan="2" align="right">467.8</td><td>512×512</td><td align="right">18.5</td><td align="right">70.4</td><td align="right">31.3</td><td align="right">3.1</td><td align="right">3.2</td><td align="right">1.8</td></tr>
-<tr><td>4096×4096</td><td align="right">422.9</td><td align="right">22,645.0</td><td align="right">1,352.7</td><td align="right">69.5</td><td align="right">5.1</td><td align="right">21.7</td></tr>
-<tr><td rowspan="2">B200</td><td rowspan="2" align="right">75</td><td rowspan="2" align="right">2,250</td><td>512×512</td><td align="right">19.1</td><td align="right">52.8</td><td align="right">24.2</td><td align="right">0.62</td><td align="right">6.8</td><td align="right">0.49</td></tr>
-<tr><td>4096×4096</td><td align="right">157.7</td><td align="right">19,633.7</td><td align="right">567.1</td><td align="right">38.7</td><td align="right">9.3</td><td align="right">10.8</td></tr>
+<tr><td rowspan="2">RTX PRO 6000 Server</td><td rowspan="2" align="right">120</td><td rowspan="2" align="right">467.8</td><td>512×512</td><td align="right">17.8</td><td align="right">66.7</td><td align="right">30.7</td><td align="right">3.2</td><td align="right">3.4</td><td align="right">1.9</td></tr>
+<tr><td>4096×4096</td><td align="right">431.4</td><td align="right">21,640.3</td><td align="right">1,235.4</td><td align="right">68.1</td><td align="right">5.3</td><td align="right">23.8</td></tr>
+<tr><td rowspan="2">B200</td><td rowspan="2" align="right">75</td><td rowspan="2" align="right">2,250</td><td>512×512</td><td align="right">18.7</td><td align="right">52.9</td><td align="right">24.2</td><td align="right">0.64</td><td align="right">6.8</td><td align="right">0.49</td></tr>
+<tr><td>4096×4096</td><td align="right">158.3</td><td align="right">19,643.4</td><td align="right">602.0</td><td align="right">38.6</td><td align="right">9.3</td><td align="right">10.1</td></tr>
 <tr><td rowspan="2">Max 1550, one stack</td><td rowspan="2" align="right">26.2</td><td rowspan="2" align="right">419.4</td><td>512×512</td><td align="right">58.4</td><td align="right">153.3</td><td align="right">120.7</td><td align="right">1.1</td><td align="right">6.7</td><td align="right">0.53</td></tr>
 <tr><td>4096×4096</td><td align="right">5,419.9</td><td align="right">72,725.7</td><td align="right">2,992.3</td><td align="right">6.0</td><td align="right">7.2</td><td align="right">11.0</td></tr>
 <tr><td rowspan="2">MI210</td><td rowspan="2" align="right">22.6</td><td rowspan="2" align="right">181.0</td><td>512×512</td><td align="right">40.1</td><td align="right">90.2</td><td align="right">65.6</td><td align="right">3.7</td><td align="right">13.2</td><td align="right">2.3</td></tr>
@@ -150,7 +153,7 @@ FP16 tensor peak.
 <tr><td>H100</td><td align="right">67</td><td align="right">989.5</td><td colspan="7" align="center">pending</td></tr>
 </table>
 
-- **Above the FP32 peak.** At 4096² the tensor kernel reaches 242 TFLOP/s on B200 and
+- **Above the FP32 peak.** At 4096² the tensor kernel reaches 228 TFLOP/s on B200 and
   45.93 TFLOP/s on Max 1550, where the FP32 peaks are 75 and 26.2 TFLOP/s.
 - **rocBLAS is faster.** With the same FP16 inputs, rocBLAS takes a third of the tensor kernel's
   time at 4096² on MI210 and MI250, two fifths on MI300X and a fifth on MI350X. At 512² it is 1.2
@@ -171,12 +174,12 @@ FP16 tensor peak.
 - **Timing.** Fastest of 17 launches after five warmups, timed through GPU synchronization. Each
   run restores the same seeded C outside the timer. The full output of each path is checked
   exactly against a CPU reference.
-- **Kernels.** The tensor kernel is `optimized_matmul!`, which keeps C in the workgroup across
-  256-wide K panels. Previous KA is its 16×16 shared-memory kernel with the final store changed
-  to `+=`. The vendor GEMM is cuBLAS with `CUBLAS_COMPUTE_32F` and α=β=1 on NVIDIA. On AMD it is
-  rocBLAS's `gemm_ex!` with FP16 A and B, an FP32 C and α=β=1. On MI210 and MI250 it selects
-  FP16 MFMA kernels, and on MI300X and MI350X rocBLAS passes it to hipBLASLt. oneMKL has no
-  FP16 GEMM, so on Intel it multiplies the same values in FP32.
+- **Kernels.** The tensor kernel is `optimized_matmul!`, which keeps C in the workgroup and loads
+  `step` columns of A and rows of B at a time. Previous KA is its 16×16 shared-memory kernel with the final store changed
+  to `+=`. On NVIDIA the vendor GEMM is cuBLAS's tensor-core `cublasGemmEx` (FP16 inputs, FP32
+  accumulation, α=β=1), the same precision as KA. On AMD it is rocBLAS's `gemm_ex!` with FP16 A and B,
+  an FP32 C and α=β=1. On MI210 and MI250 it selects FP16 MFMA kernels, and on MI300X and MI350X rocBLAS
+  passes it to hipBLASLt. oneMKL has no FP16 GEMM, so on Intel it multiplies the same values in FP32.
   [Tensor kernel](examples/tensor_matmul_optimized.jl) · [Previous KA kernel](examples/performant_matmul.jl) · [Benchmark](examples/tensor_matmul_benchmark.jl)
 - **Devices.** One Level Zero device is one of the Max 1550's two stacks. One MI250 device is one
   of the card's two dies.
@@ -184,8 +187,10 @@ FP16 tensor peak.
   That mode calls cuBLAS, so on Intel and AMD the same procedure ran with `oneArray` and
   `ROCArray` inputs.
 
-**Launch parameters.** They are keywords of the unchanged example, as in
-`optimized_matmul!(backend, C, A, B; workgroupsize = (16, 16), tile = (128, 128), factor = (4, 2))`.
+**Launch parameters.** They are keywords of the example, as in
+`optimized_matmul!(backend, C, A, B; step = 32, workgroupsize = (16, 16), tile = (128, 128), factor = (4, 2))`.
+The benchmark picks `step` per tile from the selected instruction: on B200's native path 128 for
+64×64 and 64 for 128×256, on register instructions 32 and 16.
 A factor counts native fragments: 16×8 outputs on NVIDIA, 8×32 on Max 1550 and 16×16 on AMD.
 
 | GPU | Matrix | `workgroupsize` | `tile` | `factor` |
@@ -196,19 +201,19 @@ A factor counts native fragments: 16×8 outputs on NVIDIA, 8×32 on Max 1550 and
 | MI210, MI250, MI300X | 4096² | `(16, 16)` | `(128, 64)` | `(4, 2)` |
 | MI350X | 4096² | `(8, 8)` | `(64, 64)` | `(4, 4)` |
 
-The first two rows are the example's defaults, which need no keywords.
+The first two rows are the example's tile and factor defaults.
 
 **Software.**
 
 | GPU | Software | KernelInterface | KA revision |
 | --- | --- | --- | --- |
-| RTX PRO 6000 Server | Julia 1.13.3, CUDACore 6.5.1, driver 620.70.06, `ptxas` 13.5.37, cuBLAS 13.8.0, `sm_120a` | 0.4 | before the whole-block reads |
-| B200 | Julia 1.13.3, CUDACore 6.6.0, driver 620.70.06, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_100a` | 0.4 | `2688230`, 2026-12-14, faster of two runs |
+| RTX PRO 6000 Server | Julia 1.13.3, CUDACore 6.6.0, driver 620.70.06, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_120a` | 0.4 | `er/tensorcores` after the API change, 2026-12-19, faster of two runs |
+| B200 | Julia 1.13.3, CUDACore 6.6.0, driver 620.70.06, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_100a` | 0.4 | `er/tensorcores` after the API change, 2026-12-19, faster of two runs |
 | Max 1550, one stack | Julia 1.13.3, oneAPI.jl `main` at `7638c9a` with the [edit](#dependencies), oneMKL 2026.2.0, Intel compute runtime 25.18.33578 | 0.4 | `5cbaa45`, 2026-12-18, second of two runs |
 | MI210, MI250, MI300X, MI350X | Julia 1.13.4, AMDGPU.jl `main` at `96c2802`, ROCm 10.2.1, rocBLAS 5.8.0 | 0.4 | `9fa97d8`, 2026-12-18, each cell the faster of two runs, one run of the two KA columns on MI250 and MI300X |
 
-The Max 1550 and the four AMD GPUs ran this branch after the rebase onto `main` on 2026-12-18. The
-NVIDIA revisions are from before it, and the rebase changed no file of this PR.
+The Max 1550 and the four AMD GPUs ran this branch after the rebase onto `main` on 2026-12-18,
+before the API change. The NVIDIA GPUs ran it after the API change.
 [Dependencies](#dependencies)
 
 ### Peak rates

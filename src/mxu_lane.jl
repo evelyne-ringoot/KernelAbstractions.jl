@@ -39,9 +39,6 @@ Base.size(tile::MXUTileView) = tile.size
     mxu_get(T, tile.parent, tile.i + i, tile.j + j)
 @inline Base.setindex!(tile::MXUTileView, x, i::Int, j::Int) =
     mxu_set!(tile.parent, tile.i + i, tile.j + j, x)
-# A whole block covers its tiles, so their reads skip the tile's bounds as well.
-@inline mxu_get(::Type{T}, tile::MXUTileView{<:Any, <:MXUWhole}, i, j) where {T} =
-    mxu_get(T, tile.parent, tile.i + i, tile.j + j)
 @inline mxu_load_operand(layout::MXURegisterLayout, tile::MXUTileView{<:Any, <:MXUDense}, i, j) =
     mxu_load_operand(layout, tile.parent, tile.i + i, tile.j + j)
 
@@ -66,9 +63,12 @@ end
 end
 
 # Accumulate the row of A fragments against column q of B over the K instruction tiles.
-@inline mxu_dot(instruction, ::Tuple{}, ::Tuple{}, q, c) = c
-@inline mxu_dot(instruction, a::Tuple, b::Tuple, q, c) =
-    mxu_dot(instruction, Base.tail(a), Base.tail(b), q, mxu_muladd(instruction, first(a), first(b)[q], c))
+# Generated from the tuple length: `Base.tail` recursion stops inferring beyond 32 tiles,
+# which a software piece with one K term per tile reaches.
+@generated function mxu_dot(instruction, a::Tuple, b::Tuple, q, c)
+    steps = (:(c = mxu_muladd(instruction, a[$r], b[$r][q], c)) for r in 1:fieldcount(a))
+    return Expr(:block, Expr(:meta, :inline), steps..., :c)
+end
 
 # The seed of C and the final store share C's layout.
 @inline mxu_load_c(cfg::MXUConfig, C, i, j) = mxu_load_operand(mxu_operand(cfg, Val(:c)), C, i, j)

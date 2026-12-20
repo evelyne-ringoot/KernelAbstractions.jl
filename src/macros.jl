@@ -45,7 +45,7 @@ function __kernel(expr, __source__::LineNumberNode, __module__::Module, force_in
     end
 
     def_gpu = deepcopy(def)
-    workspaces = Pair{Symbol, Expr}[]
+    workspaces = Pair{Expr, Expr}[]
     # The host evaluates the top-level declarations to choose storage before compiling
     # the kernel. The device acquires each selected workspace once at workgroup entry.
     body = MacroTools.flatten(def_gpu[:body])
@@ -53,9 +53,10 @@ function __kernel(expr, __source__::LineNumberNode, __module__::Module, force_in
         isexpr(stmt, :(=)) && is_macrocall(stmt.args[2], Symbol("@mxumem")) || return true
         lhs, decl = stmt.args
         kernel_binding(__module__, decl.args[1]) === var"@mxumem" || return true
-        lhs isa Symbol && length(decl.args) in (4, 5) ||
-            error("use `work = @mxumem (TA, TC) (M, N, K) [factor=(p,q)]` at kernel entry")
-        any(p -> first(p) === lhs, workspaces) && error("workspace `$lhs` is declared twice")
+        isexpr(lhs, :tuple) && length(lhs.args) == 3 && all(x -> x isa Symbol, lhs.args) && length(decl.args) in (4, 5) ||
+            error("use `a, b, c = @mxumem (TA, TC) (M, N, K) [factor=(p,q)]` at kernel entry")
+        names = [n for (areas, _) in workspaces for n in areas.args]
+        allunique(lhs.args) && isdisjoint(lhs.args, names) || error("an area of `$lhs` is declared twice")
         factor = if length(decl.args) == 5
             opt = decl.args[5]
             isexpr(opt, :(=)) && opt.args[1] === :factor || error("expected `factor=(p,q)` in @mxumem")
@@ -306,8 +307,19 @@ function transform_gpu!(def, constargs, force_inbounds, unsafe_indices, workspac
     new_stmts = Any[]
     push!(new_stmts, :(__ctx__ isa $ConstArgs && return $(constargs_mask(constargs))))
     push!(new_stmts, :(__ctx__ isa $MXUDeclarations && return $declarations))
-    for (i, (name, _)) in enumerate(workspaces)
-        push!(new_stmts, :($name = $mxu_workspace($__launch(__ctx__).configs[$i], $__launch(__ctx__).workitems)))
+    # Each declaration's workspace stays hidden; the kernel sees its three areas. An area's
+    # values and region size live in private storage allocated here, in the kernel itself,
+    # with the type and count of its initial values.
+    works = [gensym(:mxu_workspace) for _ in workspaces]
+    for (i, (areas, _)) in enumerate(workspaces)
+        push!(new_stmts, :($(works[i]) = $mxu_workspace($__launch(__ctx__).configs[$i], $__launch(__ctx__).workitems)))
+        for (area, side) in zip(areas.args, (Val(:a), Val(:b), Val(:c)))
+            initial = gensym(:mxu_initial)
+            push!(new_stmts, :($initial = $mxu_initial_values($(works[i]), $side)))
+            values = :($Scratchpad(__ctx__, $eltype($typeof($initial)), $Val(($length($initial),))))
+            dims = :($Scratchpad(__ctx__, $Int, $Val((2,))))
+            push!(new_stmts, :($area = $mxu_area($(works[i]), $side, $initial, $values, $dims)))
+        end
     end
     body = def[:body]
     if workspace !== nothing
@@ -330,8 +342,8 @@ function transform_gpu!(def, constargs, force_inbounds, unsafe_indices, workspac
     end
     if workspace !== nothing
         push!(new_stmts, Expr(:symboliclabel, epilogue))
-        for (name, _) in Iterators.reverse(workspaces)
-            push!(new_stmts, :($mxu_release($name)))
+        for work in Iterators.reverse(works)
+            push!(new_stmts, :($mxu_release($work)))
         end
     end
     push!(new_stmts, :(return nothing))
@@ -371,8 +383,8 @@ function kernel_binding(mod, name)
 end
 
 is_mxu_call(ex::Expr, mod::Module) = isexpr(ex, :call) &&
-    callee_name(ex) in (:mxu_muladd!, :mxu_load_c, :mxu_muladd, :mxu_store!) &&
-    kernel_binding(mod, ex.args[1]) in (mxu_muladd!, mxu_load_c, mxu_muladd, mxu_store!)
+    callee_name(ex) in (:mxu_load!, :mxu_muladd!, :mxu_store!, :mxu_synchronize) &&
+    kernel_binding(mod, ex.args[1]) in (mxu_load!, mxu_muladd!, mxu_store!, mxu_synchronize)
 
 function reject_mxu_call(ex, mod, message)
     ex isa Expr && ex.head !== :quote || return

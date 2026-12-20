@@ -1928,26 +1928,27 @@ KernelAbstractions.compiler_options(obj::KernelAbstractions.Kernel{MXUBackend}) 
 module MXUOverloads
     using KernelAbstractions
     import KernelAbstractions as KA
+    mxu_load!(x) = x - 1
     mxu_muladd!(x) = x + 1
     const ordinary = @kernel function mixed!(out)
         i = @index(Global, Linear)
-        out[i] = mxu_muladd!(i)
+        out[i] = mxu_muladd!(mxu_muladd!(mxu_load!(i)))
     end
     @kernel function mixed!(out, ::Val{false})
-        work = KA.@mxumem (Int32, Int32) (4, 3, 2)
+        a, b, c = KA.@mxumem (Int32, Int32) (4, 3, 2)
         i = @index(Global, Linear)
-        out[i] = KernelAbstractions.mxu_shape(work)[1]
+        out[i] = KernelAbstractions.mxu_shape(c)[1]
     end
     @kernel function mixed!(out, ::Val{true})
-        work = @mxumem (Int32, Int32) (4, 3, 2)
+        a, b, c = @mxumem (Int32, Int32) (4, 3, 2)
         total = @groupreduce(+, Int32(1), Int32(0))
         i = @index(Global, Linear)
         out[i] = total
     end
     @kernel function chained_defaults!(out, ::Val{N} = Val(2), ::Val{K} = Val(N + 1)) where {N, K}
-        work = @mxumem (Int32, Int32) (1, 1, K)
+        a, b, c = @mxumem (Int32, Int32) (1, 1, K)
         i = @index(Global, Linear)
-        out[i] = KA.mxu_shape(work)[3]
+        out[i] = KA.mxu_shape(c)[3]
     end
 end
 
@@ -1957,15 +1958,15 @@ end
     @test macroexpand(
         @__MODULE__, :(
             @kernel function qualified!(x)
-                MXUOverloads.mxu_muladd!(x)
+                MXUOverloads.mxu_muladd!(MXUOverloads.mxu_load!(x))
                 :(KernelAbstractions.mxu_muladd!(x))
             end
         )
     ) isa Expr
     @test_throws "declared with `@mxumem`" macroexpand(
         @__MODULE__, :(
-            @kernel function missing!(C, A, B, work)
-                @uniform MXUOverloads.KA.mxu_muladd!(work, C, A, B)
+            @kernel function missing!(c, a, b)
+                @uniform MXUOverloads.KA.mxu_muladd!(c, a, b)
             end
         )
     )
@@ -1973,9 +1974,9 @@ end
     b = CPU()
     let
         @kernel function local_workspace!(out)
-            work = @mxumem (Int32, Int32) (4, 3, 2)
+            a, b, c = @mxumem (Int32, Int32) (4, 3, 2)
             i = @index(Global, Linear)
-            out[i] = KernelAbstractions.mxu_shape(work)[1]
+            out[i] = KernelAbstractions.mxu_shape(c)[1]
         end
         @test KA.has_mxu_declarations(local_workspace!(b).f)
     end
@@ -2007,7 +2008,7 @@ end
     plan(shape, factor = ()) = KernelAbstractions.mxu_workgroup_config(b, (Float16, Float32), shape, factor, 8)
     piece(cfg) = KernelAbstractions.mxu_instruction(cfg)()
     tile = KernelAbstractions.MXUConfig{16, 6, 4, Float16, Float32, 8}
-    @test KernelAbstractions.mxu_instruction(b, tile, Val(8), 1) === typeof(piece(plan((16, 6, 4))))
+    @test KernelAbstractions.mxu_instruction(b, tile, Val(8), 1) === KernelAbstractions.mxu_instruction(piece(plan((16, 6, 4))))
     @test isnothing(KernelAbstractions.mxu_instruction(b, KernelAbstractions.MXUConfig{16, 6, 4, Float32, Float32, 8}, Val(8), 1))
     X = Float16[11 12 13 14; 21 22 23 24; 31 32 33 34]
     @test KernelAbstractions.mxu_load_a(TestRegisterMXU(), X, 1, 2) === Float16.((22, 23, 24, 0))
@@ -2025,11 +2026,11 @@ end
     @test out == [0 0; 0 0; 0 32]
     @test KernelAbstractions.mxu_shape(plan((16, 6, 4))) == (16, 6, 4)
     @test KernelAbstractions.mxu_shape(piece(plan((16, 6, 4)))) == (8, 2, 4)
-    @test KernelAbstractions.mxu_shape(piece(plan((5, 3, 2)))) == (4, 4, 4)
-    @test KernelAbstractions.mxu_shape(piece(plan((16, 16, 16), (2, 3)))) == (8, 12, 4)
-    @test KernelAbstractions.mxu_shape(piece(plan((16, 16, 16), (typemax(Int), 1)))) == (16, 4, 4)
+    @test KernelAbstractions.mxu_shape(piece(plan((5, 3, 2)))) == (4, 3, 2)
+    @test KernelAbstractions.mxu_shape(piece(plan((16, 16, 16), (2, 3)))) == (8, 12, 16)
+    @test KernelAbstractions.mxu_shape(piece(plan((16, 16, 16), (typemax(Int), 1)))) == (16, 4, 16)
     @test_throws ArgumentError plan((16, 16, 16), (0, 2))
-    @test_throws ArgumentError plan((16, 16, 16), (1, 2, 3, 4))
+    @test_throws ArgumentError plan((16, 16, 16), (1, 2, 3))
 end
 
 # a GPU back-end, whose kernel type depends on the function and argument types

@@ -15,7 +15,7 @@
 #     julia --project=/path/to/cuda-env examples/tensor_matmul_benchmark.jl dense
 #     julia --project=/path/to/cuda-env examples/tensor_matmul_benchmark.jl dense 512 4096
 using KernelAbstractions, LinearAlgebra
-using KernelAbstractions: mxu_muladd!
+using KernelAbstractions: mxu_load!, mxu_muladd!, mxu_store!
 import KernelAbstractions.KernelInterface as KI
 const dense_mode = get(ARGS, 1, "") == "dense"
 const backend = if dense_mode
@@ -42,6 +42,17 @@ for example in ("matmul.jl", "performant_matmul.jl", "tensor_matmul.jl")
 end
 
 include("tensor_matmul_optimized.jl")
+
+# The step this benchmark passes, chosen once per tile from the instruction the backend
+# selects: one for the whole workgroup, register fragments, or none (software).
+function matmul_step(TA, TC, tile)
+    width = KI.supports_subgroups(backend) ? KI.sub_group_size(backend) : 32
+    config = KernelAbstractions.MXUConfig{tile_shape(tile)..., 128, TA, TC, width}
+    instruction = KernelAbstractions.mxu_instruction(backend, config, Val(prod(MXU_GROUPSIZE)), 1)
+    isnothing(instruction) && return 4
+    whole = !(instruction <: KernelAbstractions.MXUConfig)
+    return tile_shape(tile) == (128, 256) ? (whole ? 64 : 16) : (whole ? 128 : 32)
+end
 
 function shared_matmul!(C, A, B)
     workgroupsize, numgroups = (TILE_DIM, TILE_DIM), cld.(size(C), TILE_DIM)
@@ -94,8 +105,9 @@ function dense_timings(n)
     expected = Float32.(a) * Float32.(b) .+ c
     result = similar(expected)
     A, B, C, seed = map(CUDACore.CuArray, (a, b, c, c))
+    step = matmul_step(Float16, Float32, matmul_tile(n, n, n))
     methods = (
-        resident = () -> optimized_matmul!(backend, C, A, B),
+        resident = () -> optimized_matmul!(backend, C, A, B; step),
         scalar = () -> shared_matmul!(C, A, B),
         cuBLAS = () -> cuBLAS.gemm!('N', 'N', 1.0f0, A, B, 1.0f0, C; compute_type = Float32),
     )
@@ -158,8 +170,9 @@ if abspath(PROGRAM_FILE) == @__FILE__
             row("matmul.jl", gflops(matmul!, TA, TC, n))
             row("performant_matmul.jl", gflops(shared_matmul!, TA, TC, n))
             row("`LinearAlgebra.mul!`", gflops(mul!, TA, TC, n))
-            row("MXU, 64×64×64 workgroup tile ($mode)", mxu(()))
-            row("MXU, resident C", gflops((C, A, B) -> optimized_matmul!(backend, C, A, B), TA, TC, n))
+            row("MXU, 64×64×8 workgroup tile ($mode)", mxu(()))
+            step = matmul_step(TA, TC, matmul_tile(n, n, n))
+            row("MXU, resident C", gflops((C, A, B) -> optimized_matmul!(backend, C, A, B; step), TA, TC, n))
             mode === :register || continue
             best, factor = maximum(f -> (mxu(f), f), ((1, 2), (2, 2), (2, 4), (4, 4)))
             row("MXU, best factor", "$best with $factor")

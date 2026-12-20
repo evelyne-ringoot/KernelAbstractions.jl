@@ -24,14 +24,15 @@
 
 ### [Tensor cores (MXUs)](@id api_mxu)
 
-Use a workspace to update matrix tiles chosen by the kernel. See [Tensor cores](@ref mxu).
+Use three work areas to update matrix tiles chosen by the kernel. See [Tensor cores](@ref mxu).
 
 ```@docs
 @mxumem
-KernelAbstractions.mxu_load_c
-KernelAbstractions.mxu_muladd
-KernelAbstractions.mxu_store!
+KernelAbstractions.MXUArea
+KernelAbstractions.mxu_load!
 KernelAbstractions.mxu_muladd!
+KernelAbstractions.mxu_store!
+KernelAbstractions.mxu_synchronize
 ```
 
 Import these workgroup-local queries from `KernelAbstractions` when needed.

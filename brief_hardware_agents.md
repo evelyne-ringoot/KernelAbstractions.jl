@@ -5,11 +5,9 @@ The prototype produced WMMA/MFMA assembly offline. The next evidence needed is a
 matrix product and the corresponding instruction from the same kernel on a physical GPU.
 [MXU abstraction guidelines](MXU.md#reviewing-mxu-abstractions) · [AMD adapter](ext/AMDGPUExt.jl) · [Current validation results](draft_pr.md#hardware-and-testing)
 
-Use the `er/tensorcore` revision containing the MXU implementation. The caller declares
-`work = @mxumem (TA, TC) (M, N, K)`, selects the regions and loops over its K tiles.
-`mxu_muladd!(work, C, A, B)` reads C and publishes C + A × B. Test the same register
-instructions with `mxu_load_c`, repeated `mxu_muladd`, and a final `mxu_store!`.
-These retain every output fragment a wave owns across caller-selected K tiles.
+Use the `er/tensorcores` revision. The caller declares `a, b, c = @mxumem (TA, TC) (M, N, K)`,
+selects the regions and loops over its K steps with `mxu_load!`, `mxu_muladd!(c, a, b)` and a
+final `mxu_store!(C, c)`. These retain every output fragment a wave owns across the steps.
 WMMA and MFMA each describe one register layout. The shared loader reads a row of A
 and a column of B through that layout. Use distinct, nonsymmetric A and B to check both.
 [Kernel guide](docs/src/kernels.md) · [Resident accumulator example](examples/tensor_matmul_optimized.jl) · [Shared C example](examples/tensor_matmul_shared.jl)

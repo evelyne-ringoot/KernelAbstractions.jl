@@ -1,7 +1,8 @@
 # Requested API change: three work areas, loaded by the user
 
-Not started. The API stays as it is until the user confirms a design. Discuss the design
-before writing code.
+Implemented on 2026-12-19 as `a, b, c = @mxumem (TA, TC) (M, N, K)` with `mxu_load!`,
+`mxu_muladd!(c, a, b)`, `mxu_store!(C, c)` and `mxu_synchronize`. K is the step the user declares.
+The one-call form is removed. [Kernel guide](docs/src/kernels.md)
 
 ## Request
 

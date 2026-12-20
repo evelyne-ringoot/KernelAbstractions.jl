@@ -3,27 +3,28 @@
 #
 # The caller chooses the matrix regions and the outer loop over K tiles. At launch,
 # KA uses the `@mxumem` tile shape, element types and workgroup size to select a
-# workspace. The caller can keep C in that workspace across input tile pairs, or
-# publish the result of a single pair immediately with `mxu_muladd!`.
+# workspace. The caller keeps C in that workspace across input tile pairs.
 ###
 
 """
-    work = @mxumem (TA, TC) (M, N, K) [factor=(p,q)]
+    a, b, c = @mxumem (TA, TC) (M, N, K) [factor=(p,q)]
 
-Declare workspace for a whole workgroup to accumulate one `M×K` by `K×N` product.
-The two inputs are read as `TA` and the accumulator as `TC`. Declare the workspace at
-the top level of a [`@kernel`](@ref). Types and dimensions can be expressions of
-kernel arguments, static parameters and constants available at launch.
-Use [`mxu_load_c`](@ref) to seed the accumulator, [`mxu_muladd`](@ref) for each
-pair of input regions, and [`mxu_store!`](@ref) to publish the result. For one
-pair, [`mxu_muladd!`](@ref) combines all three steps. The workspace can be
-reused after publication until the workgroup exits.
-Supply the workgroup size with `kernel(backend, size)` or the launch keyword
-`workgroupsize=size` so that the backend can plan its workspace before compilation.
+Declare three work areas for a whole workgroup: `a` for an `M×K` block of A, `b` for a
+`K×N` block of B, both read as `TA`, and `c` for an `M×N` block of C in `TC`. `K` is the
+depth of A and B that one load holds. Declare them at the top level of a [`@kernel`](@ref).
+Types and dimensions can be expressions of kernel arguments, static parameters and
+constants available at launch. Nothing else allocates or releases them.
+
+Put regions in with [`mxu_load!`](@ref), compute with [`mxu_muladd!`](@ref) and write C
+back with [`mxu_store!`](@ref). Supply the workgroup size with `kernel(backend, size)` or
+the launch keyword `workgroupsize=size` so that the backend can plan the areas before
+compilation.
 
 The optional `factor` groups instruction tiles per cooperating unit on the lane-based
-schedule. A whole-workgroup instruction uses its native grouping. The declared shape
-stays `(M,N,K)` in both cases.
+schedule. A whole-workgroup instruction uses its native grouping.
+
+On a device without matrix units, each work-item holds its own A and B areas, so a large
+`K` makes compilation slow. Declare a small `K` there.
 """
 macro mxumem(args...)
     error("assign `@mxumem (TA, TC) (M, N, K)` to a workspace at the top level of a kernel")
@@ -46,11 +47,27 @@ MXUWorkspace(cfg, storage) = MXUWorkspace(cfg, storage, Val(mxu_width(cfg)))
 @inline mxu_workspace(cfg, workitems) = MXUWorkspace(cfg, mxu_storage(cfg, workitems), workitems)
 @inline mxu_release(::MXUWorkspace) = nothing
 
+"""
+    MXUArea{Side}
+
+A work area for A (`Side = :a`), B (`:b`) or C (`:c`), as returned by [`@mxumem`](@ref).
+It holds the region last loaded into it. Operations change it in place.
+"""
+struct MXUArea{Side, Workspace, Values <: AbstractVector, Dims <: AbstractVector{Int}}
+    work::Workspace
+    values::Values  # one value per resident slot, see `mxu_resident_fragments`
+    dims::Dims      # the size of the region last loaded
+end
+@inline MXUArea{Side}(work::W, values::V, dims::D) where {Side, W, V, D} = MXUArea{Side, W, V, D}(work, values, dims)
+
+# The largest declared K that the software path compiles without a warning.
+const MXU_SOFTWARE_MAX_K = 8
+
 function mxu_workgroup_config(backend, types, shape, factor, items, declarations = 1)
     types isa Tuple{Type, Type} || throw(ArgumentError("expected MXU input and accumulator types (TA,TC), got $types"))
     shape isa NTuple{3, Integer} && all(>(0), shape) ||
         throw(ArgumentError("MXU dimensions (M,N,K) must be positive integers, got $shape"))
-    factor isa Tuple{Vararg{Integer}} && length(factor) <= 3 && all(>(0), factor) ||
+    factor isa Tuple{Vararg{Integer}} && length(factor) <= 2 && all(>(0), factor) ||
         throw(ArgumentError("invalid MXU factor $factor"))
     TA, TC = types
     shape, factor = Int.(shape), Int.(factor)
@@ -61,17 +78,20 @@ function mxu_workgroup_config(backend, types, shape, factor, items, declarations
         mxu_supports_software(backend, TA, TC) ||
             throw(ArgumentError("unsupported MXU precision $TA → $TC on $backend"))
         @warn "Computing MXU tiles in software for $TA → $TC on $backend" maxlog = 1 _id = (:workgroup_mxu, typeof(backend), KI.device(backend), TA, TC) _group = :mxu_software
+        shape[3] > MXU_SOFTWARE_MAX_K &&
+            @warn "Each work-item holds its own A and B areas in software, so compiling for K = $(shape[3]) is slow. Declare K ≤ $MXU_SOFTWARE_MAX_K." maxlog = 1 _id = (:workgroup_mxu_depth, typeof(backend), TA, TC) _group = :mxu_software
         inst = SoftMXU{width, TA, TC}
     end
-    if !isempty(factor) && inst <: MXUConfig
-        per_owner = mxu_piece_shape(shape, mxu_shape(inst()), factor)
-        inst = MXUConfig{per_owner..., TA, TC, width, inst}
+    # A unit's piece holds the declared K, so one load fills every K step of an instruction.
+    if inst <: MXUConfig
+        per_owner = mxu_piece_shape(shape[1:2], mxu_shape(inst())[1:2], factor)
+        inst = MXUConfig{per_owner..., shape[3], TA, TC, width, inst}
     end
     return tile{inst}()
 end
 
 @static if VERSION >= v"1.11"
-    eval(Expr(:public, :mxu_shape, :mxu_width, :mxu_index, :mxu_count, :mxu_load_c, :mxu_muladd, :mxu_store!, :mxu_muladd!))
+    eval(Expr(:public, :MXUArea, :mxu_shape, :mxu_width, :mxu_index, :mxu_count, :mxu_load!, :mxu_muladd!, :mxu_store!, :mxu_synchronize))
 end
 
 """
@@ -109,92 +129,21 @@ The number of cooperating units within this workgroup.
     throw(DimensionMismatch("MXU tiles must have shapes (m,k), (k,n), (m,n) within the declared dimensions"))
 end
 
-@inline function mxu_check_tiles(work, dims, A, B)
-    M, N, K = mxu_shape(work)
-    m, k = size(A)
-    n = size(B, 2)
-    size(B, 1) == k && dims == (m, n) && m <= M && n <= N && k <= K || mxu_dimension_error(work)
-    return nothing
-end
-
-"""
-    mxu_muladd!(work, Ctile, Atile, Btile)
-
-Collectively accumulate one tile product into the existing `Ctile`, using the workspace
-declared by [`@mxumem`](@ref). All work-items call this operation in the same
-[`@uniform`](@ref) statement with the same regions. Each region can independently be in
-global or workgroup memory. `Ctile` must be disjoint from the input regions.
-
-For a workspace of shape `(M,N,K)`, the input sizes `(m,k)`, `(k,n)` and output size
-`(m,n)` must agree and fit the declaration. Short inputs are zero-padded and only the
-valid output elements are written. Empty K leaves C untouched. On return the workgroup
-can read the result and reuse the inputs.
-"""
-@inline function mxu_muladd!(work::MXUWorkspace, C::AbstractMatrix, A::AbstractMatrix, B::AbstractMatrix)
-    mxu_check_tiles(work, size(C), A, B)
-    if !isempty(C) && size(A, 2) > 0
-        mxu_update!(work, C, A, B)
-    end
-    KI.barrier()
-    return nothing
-end
-
-# Each owner seeds one output rectangle, loads A and B for each K step and stores the result.
+# Each owner applies one instruction, or a piece of several, to its rectangles.
 @inline function mxu_operation(work::MXUWorkspace{<:LaneMXU})
     op = mxu_instruction(work.cfg)()
     return op, mxu_shape(op)
 end
-
-@inline function mxu_accumulate(op, A, B, i, j, step, c)
-    for p in 1:step:size(A, 2)
-        a = mxu_load_a(op, A, i, p)
-        b = mxu_load_b(op, B, p, j)
-        c = mxu_muladd(op, a, b, c)
-    end
-    return c
-end
-@inline mxu_update_fragment(op, A, B, i, j, step, c) = mxu_accumulate(op, A, B, i, j, step, c)
-
-# Lanes holding native fragments read whole blocks when every instruction tile of every K
-# step lies inside A and B. Clipped tiles and partial steps keep the zero-filling reads.
-# So does software: Intel's compiler fails to build its loop without the bounds checks.
+# Lanes holding native fragments can read whole blocks, see `mxu_whole_input`.
 @inline mxu_native(op::LaneMXU) = mxu_instruction(op)()
 @inline mxu_native(op) = op
-@inline mxu_update_fragment(op::MXUConfig, A, B, i, j, step, c) =
-    mxu_update_fragment(op, mxu_native(op), A, B, i, j, step, c)
-@inline mxu_update_fragment(op, ::SoftMXU, A, B, i, j, step, c) = mxu_accumulate(op, A, B, i, j, step, c)
-@inline function mxu_update_fragment(op, native, A, B, i, j, step, c)
-    m, n = mxu_shape(op)
-    a = mxu_whole(mxu_operand(native, Val(:a)), A, i, 1, m, size(A, 2))
-    b = mxu_whole(mxu_operand(native, Val(:b)), B, 1, j, size(B, 1), n)
-    if a === nothing || b === nothing || !iszero(size(A, 2) % step) || !all(iszero, mxu_shape(op) .% mxu_shape(native))
-        return mxu_accumulate(op, A, B, i, j, step, c)
-    end
-    return mxu_accumulate(op, a, b, i, j, step, c)
-end
 
-@inline function mxu_update!(work::MXUWorkspace, C, A, B)
-    op, (m, n, k) = mxu_operation(work)
-    M, N, _ = mxu_shape(work)
-    # A piece spanning the declared height or width covers that axis even at an edge.
-    tile_rows = m >= M ? 1 : cld(size(C, 1), m)
-    tile_cols = n >= N ? 1 : cld(size(C, 2), n)
-    for tile in (mxu_index(work) - 1):mxu_count(work):(tile_rows * tile_cols - 1)
-        i, j = tile % tile_rows * m + 1, tile ÷ tile_rows * n + 1
-        c = mxu_load_c(op, C, i, j)
-        c = mxu_update_fragment(op, A, B, i, j, k, c)
-        mxu_store!(op, C, i, j, c)
-    end
-    return nothing
-end
-
-# One workgroup owns the accumulator from seed to publication. Registers retain all
-# rectangles assigned to a cooperating unit; a whole-workgroup instruction has one.
-struct MXUAccumulator{Workspace, Values}
-    dims::Dims{2}
-    values::Values
-end
-@inline mxu_accumulator(::W, dims, values::V) where {W, V} = MXUAccumulator{W, V}(dims, values)
+# One workgroup owns its three areas from `@mxumem` to exit. Each cooperating unit holds the
+# values of the rectangles assigned to it; a whole-workgroup instruction has one.
+@inline mxu_shape(area::MXUArea) = mxu_shape(area.work)
+@inline mxu_width(area::MXUArea) = mxu_width(area.work)
+@inline mxu_index(area::MXUArea) = mxu_index(area.work)
+@inline mxu_count(area::MXUArea) = mxu_count(area.work)
 
 @inline function mxu_resident_fragments(f::F, work) where {F}
     op, (m, n, k) = mxu_operation(work)
@@ -207,54 +156,128 @@ end
     end
 end
 
-"""
-    acc = mxu_load_c(work, Ctile)
+# The rectangle of A, B or C that a unit's piece at (i, j) covers, and the declared size of each side.
+@inline mxu_origin(::Val{:a}, i, j) = (i, 1)
+@inline mxu_origin(::Val{:b}, i, j) = (1, j)
+@inline mxu_origin(::Val{:c}, i, j) = (i, j)
+@inline mxu_limits(work, ::Val{:a}) = mxu_shape(work)[1], mxu_shape(work)[3]
+@inline mxu_limits(work, ::Val{:b}) = mxu_shape(work)[3], mxu_shape(work)[2]
+@inline mxu_limits(work, ::Val{:c}) = mxu_shape(work)[1], mxu_shape(work)[2]
 
-Collectively seed the workspace's accumulator from `Ctile`. Keep the returned
-value across calls to [`mxu_muladd`](@ref) and publish it with [`mxu_store!`](@ref).
-Use the same workspace for every call and its latest accumulator value. Each
-workspace holds one live accumulator. All work-items must call these operations
-in the same order with the same regions, inside [`@uniform`](@ref).
-"""
-@inline function mxu_load_c(work::MXUWorkspace, C::AbstractMatrix)
-    M, N, _ = mxu_shape(work)
-    m, n = size(C)
-    m <= M && n <= N || mxu_dimension_error(work)
-    values = mxu_resident_fragments(work) do op, _, i, j, _
-        mxu_load_c(op, C, i, j)
+# A whole step of A or B lying inside the region is read without bounds checks: one check per
+# load instead of one per element. Clipped tiles, short steps and software keep zero-filling reads.
+@inline mxu_whole_input(op, side, X, i, j) = nothing
+@inline mxu_whole_input(op::MXUConfig, side, X, i, j) = mxu_whole_input(op, mxu_native(op), side, X, i, j)
+@inline mxu_whole_input(op, ::SoftMXU, ::Val, X, i, j) = nothing
+@inline function mxu_whole_input(op, native, side::Val{S}, X, i, j) where {S}
+    M, N, K = mxu_shape(op)
+    all(iszero, mxu_shape(op) .% mxu_shape(native)) && size(X, S === :a ? 2 : 1) == K || return nothing
+    rows, cols = S === :a ? (M, K) : (K, N)
+    return mxu_whole(mxu_operand(native, side), X, i, j, rows, cols)
+end
+
+@inline mxu_load_input(op, ::Val{:c}, C, i, j) = mxu_load_c(op, C, i, j)
+# A reload sees the area's current value. A backend whose value carries state, such as B200's
+# barrier phase, keeps it from there.
+@inline mxu_reload(op, side, X, i, j, old) = mxu_load_input(op, side, X, i, j)
+@inline mxu_reload(op, ::Val{:c}, C, i, j, old) = mxu_load_c(op, C, i, j, old)
+@inline mxu_load_c(op, C, i, j, old) = mxu_load_c(op, C, i, j)
+@inline mxu_load_input(op, side::Val{:a}, A, i, j) = mxu_load_input(mxu_load_a, op, side, A, i, j)
+@inline mxu_load_input(op, side::Val{:b}, B, i, j) = mxu_load_input(mxu_load_b, op, side, B, i, j)
+@inline function mxu_load_input(load::F, op, side, X, i, j) where {F}
+    whole = mxu_whole_input(op, side, X, i, j)
+    return whole === nothing ? load(op, X, i, j) : load(op, whole, i, j)
+end
+
+# An area starts empty: zeros in registers. A backend whose areas are memory names them here.
+struct MXUEmpty{T} <: AbstractMatrix{T} end
+Base.size(::MXUEmpty) = (0, 0)
+@inline mxu_initial(op, side::Val{:c}) = mxu_load_input(op, side, MXUEmpty{mxu_types(op)[2]}(), 1, 1)
+@inline mxu_initial(op, side) = mxu_load_input(op, side, MXUEmpty{mxu_types(op)[1]}(), 1, 1)
+@inline mxu_types(::MXUConfig{M, N, K, TA, TC}) where {M, N, K, TA, TC} = (TA, TC)
+@inline mxu_types(work::MXUWorkspace) = mxu_types(work.cfg)
+
+@inline mxu_initial_values(work, side) = mxu_resident_fragments((op, _, _, _, _) -> mxu_initial(op, side), work)
+
+# `@kernel` allocates each area's storage and fills it here. `ntuple` in
+# `mxu_resident_fragments` gives each slot a constant index, so the storage stays in registers.
+@inline function mxu_area(work, ::Val{S}, initial, values, dims) where {S}
+    area = MXUArea{S}(work, values, dims)
+    mxu_resident_fragments(work) do _, slot, _, _, _
+        @inbounds values[slot] = initial[slot]
+        return nothing
     end
-    KI.barrier()
-    return mxu_accumulator(work, (m, n), values)
+    mxu_dims!(area, (0, 0))
+    return area
+end
+@inline mxu_dims(area::MXUArea) = @inbounds (area.dims[1], area.dims[2])
+@inline function mxu_dims!(area::MXUArea, (m, n))
+    @inbounds area.dims[1], area.dims[2] = m, n
+    return nothing
 end
 
 """
-    acc = mxu_muladd(work, Atile, Btile, acc)
+    mxu_load!(area, X)
 
-Accumulate this pair of input regions into the resident value. Its output
-dimensions must match the seeded tile, and its K must fit the workspace.
-An empty K leaves the accumulator unchanged. Both inputs may be reused on return.
+Put the region `X` into a work area from [`@mxumem`](@ref). `X` can be global or shared,
+of size up to `(M,K)` for A, `(K,N)` for B and `(M,N)` for C. A shorter region is
+zero-padded. Before overwriting `X`, call [`mxu_synchronize`](@ref).
 """
-@inline function mxu_muladd(work::W, A::AbstractMatrix, B::AbstractMatrix, acc::MXUAccumulator{W}) where {W <: MXUWorkspace}
-    mxu_check_tiles(work, acc.dims, A, B)
-    values = mxu_resident_fragments(work) do op, slot, i, j, k
-        c = acc.values[slot]
-        return i <= acc.dims[1] && j <= acc.dims[2] ? mxu_update_fragment(op, A, B, i, j, k, c) : c
-    end
-    KI.barrier()
-    return mxu_accumulator(work, acc.dims, values)
-end
-
-"""
-    mxu_store!(work, Ctile, acc)
-
-Collectively publish the resident value into a region with the seeded dimensions.
-All work-items can read the result and reuse the workspace on return.
-"""
-@inline function mxu_store!(work::W, C::AbstractMatrix, acc::MXUAccumulator{W}) where {W <: MXUWorkspace}
-    size(C) == acc.dims || mxu_dimension_error(work)
+@inline function mxu_load!(area::MXUArea{S}, X::AbstractMatrix) where {S}
+    work, side = area.work, Val(S)
+    all(size(X) .<= mxu_limits(work, side)) || mxu_dimension_error(work)
     mxu_resident_fragments(work) do op, slot, i, j, _
-        mxu_store!(op, C, i, j, acc.values[slot])
+        @inbounds area.values[slot] = mxu_reload(op, side, X, mxu_origin(side, i, j)..., area.values[slot])
+        return nothing
+    end
+    mxu_dims!(area, size(X))
+    return nothing
+end
+
+"""
+    mxu_muladd!(c, a, b)
+
+Add `a * b` to `c` for the regions last loaded into the three areas. Their sizes must
+agree: `(m,k)` for A, `(k,n)` for B and `(m,n)` for C. An empty K leaves `c` unchanged.
+"""
+@inline function mxu_muladd!(c::MXUArea{:c, W}, a::MXUArea{:a, W}, b::MXUArea{:b, W}) where {W}
+    (m, k), (k2, n) = mxu_dims(a), mxu_dims(b)
+    k == k2 && mxu_dims(c) == (m, n) || mxu_dimension_error(c.work)
+    iszero(k) && return nothing
+    mxu_resident_fragments(c.work) do op, slot, i, j, _
+        if i <= m && j <= n
+            @inbounds c.values[slot] = mxu_muladd(op, a.values[slot], b.values[slot], c.values[slot])
+        end
+        return nothing
+    end
+    return nothing
+end
+
+"""
+    mxu_store!(C, c)
+
+Collectively write the area `c` into `C`, which has the size last loaded into `c`. Every
+work-item can read `C` on return.
+"""
+@inline function mxu_store!(C::AbstractMatrix, c::MXUArea{:c})
+    size(C) == mxu_dims(c) || mxu_dimension_error(c.work)
+    mxu_resident_fragments(c.work) do op, slot, i, j, _
+        mxu_store!(op, C, i, j, @inbounds c.values[slot])
     end
     KI.barrier()
     return nothing
 end
+
+"""
+    mxu_synchronize(areas...)
+
+Wait until the whole workgroup has finished loading these areas. Afterwards, the regions
+they were loaded from can be overwritten. On most devices this is a workgroup barrier.
+"""
+@inline function mxu_synchronize(areas::MXUArea...)
+    foreach(area -> mxu_wait(area.work), areas)
+    KI.barrier()
+    return nothing
+end
+# A backend with asynchronous loads waits here for the calling work-item's copies.
+@inline mxu_wait(work) = nothing

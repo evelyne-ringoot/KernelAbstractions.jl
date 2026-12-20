@@ -256,37 +256,47 @@ statement other than the collectives above only runs on the work-items that are 
 ## [Tensor cores (MXUs)](@id mxu)
 
 Use [`@mxumem`](@ref) to declare the types and the **whole workgroup's** tile size
-`(M,N,K)`. The caller supplies three matrix regions to
-[`mxu_muladd!(work, C, A, B)`](@ref KernelAbstractions.mxu_muladd!). The workgroup
-accumulates an `M×K` by `K×N` product starting with the existing values in `C`. The
+`(M,N,K)`. It returns three work areas: `a` holds an `M×K` block of A, `b` a `K×N` block
+of B and `c` an `M×N` block of C. `K` is the depth of A and B that one load holds. The
 backend assigns the work inside that tile to its matrix-multiply units (MXUs).
 
 Supply the workgroup size at kernel construction, for example `kernel(backend, (16,16))`,
-or at launch with `workgroupsize=(16,16)`. The backend needs this size to choose its
-workspace before it compiles the kernel. When a workspace uses an optional kernel argument,
+or at launch with `workgroupsize=(16,16)`. The backend needs this size to choose the
+areas before it compiles the kernel. When a declaration uses an optional kernel argument,
 its default can depend on an earlier argument or its static type parameter.
-In this example the caller assigns one output
-tile to each workgroup and iterates over its own 64-wide pairs of input tiles.
-Declaring `work` once reserves the backend-specific storage for all iterations.
-Each `mxu_muladd!` publishes an updated C. To keep C inside the workgroup across
-several caller-selected pairs, load it once and store it after the loop.
+
+Put C in with [`mxu_load!`](@ref KernelAbstractions.mxu_load!), then put in K columns of A
+and K rows of B at a time and add their product with
+[`mxu_muladd!`](@ref KernelAbstractions.mxu_muladd!). Write C back with
+[`mxu_store!`](@ref KernelAbstractions.mxu_store!).
 
 ```julia
+a, b, c = @mxumem (Float16, Float32) (64, 64, 32)
 @uniform begin
-    acc = mxu_load_c(work, ct)
-    for k in 1:64:size(at, 2)
-        ks = k:min(k + 63, size(at, 2))
-        acc = mxu_muladd(work, view(at, :, ks), view(bt, ks, :), acc)
+    mxu_load!(c, ct)
+    for k in 1:32:size(at, 2)
+        ks = k:min(k + 31, size(at, 2))
+        mxu_load!(a, view(at, :, ks))
+        mxu_load!(b, view(bt, ks, :))
+        mxu_muladd!(c, a, b)
     end
-    mxu_store!(work, ct, acc)
+    mxu_store!(ct, c)
 end
 ```
 
-Here `at` and `bt` have one-based K axes. Import `mxu_load_c`, `mxu_muladd`, and
-`mxu_store!` from `KernelAbstractions`. The accumulator holds register fragments on
-warp MMA and identifies tensor memory on B200. Its input and output regions can
-each be global or shared. The runnable `examples/tensor_matmul_optimized.jl` handles
-different input axes, partial tiles, and multiple workgroups.
+Here `at` and `bt` have one-based K axes. Import `mxu_load!`, `mxu_muladd!` and `mxu_store!`
+from `KernelAbstractions`. Each call changes its area in place. Only `@mxumem` reserves
+storage, at workgroup entry, and KA releases it at exit. The regions
+can each be global or shared. The runnable `examples/tensor_matmul_optimized.jl` handles
+different input axes, partial tiles and multiple workgroups.
+
+On a device without matrix units, each work-item holds its own A and B areas, so a large
+`K` makes compilation slow. Declare a small `K` there, such as 4; KA warns above
+`K = 8`.
+
+A load reads its region on return, but the region must not change until the whole workgroup
+has loaded it. Before overwriting a region that was loaded, for example a shared block
+reused for the next step, call [`mxu_synchronize(a, b)`](@ref KernelAbstractions.mxu_synchronize).
 
 The **workgroup tile** covers the whole requested matrix operation. An
 **instruction tile** is the matrix shape one native instruction handles. On a
@@ -304,19 +314,18 @@ $(read(path, String))
 """)
 ````
 
-- All work-items call the update in the same `@uniform` statement with the same views.
+- All work-items make each call in the same `@uniform` statement with the same views.
   Define the tile coordinates and views there so they are available to every participant.
-- In a kernel with a workspace, top-level `@uniform` statements execute in source order.
-  On B200, `mxu_muladd` waits for the tensor instruction and keeps the result in tensor
-  memory for the next pair. `mxu_store!` publishes it to the caller's C region.
+- In a kernel with work areas, top-level `@uniform` statements execute in source order.
 - `A`, `B` and `C` can each be a global or [`@localmem`](@ref) matrix or view. For
   example, the caller can initialize a shared `C`, accumulate successive global tiles
   into it, then copy it out. Use [`@synchronize`](@ref) to publish values written by
-  work-items to shared input regions before the call. The workgroup can read `C` after
-  `mxu_store!` or `mxu_muladd!` returns. Keep the output region disjoint from both inputs.
+  work-items to shared input regions before loading them. The workgroup can read `C` after
+  `mxu_store!` returns. Keep the output region disjoint from both inputs.
 - Short views describe edges. For input sizes `(m,k)` and `(k,n)`, pass a `C` of
   size `(m,n)`, with `m ≤ M`, `n ≤ N` and `k ≤ K`. Missing input elements contribute
   zero. Only elements of the output view are written. Empty K preserves the initial C.
+  A `K` that is not a multiple of the instruction's depth is padded with zeros.
 - The types select the input and accumulator precisions. An eligible native instruction
   is preferred. A supported scalar implementation emits one warning per device and type
   pair. An unsupported precision produces a launch-time error.
@@ -326,22 +335,19 @@ $(read(path, String))
   cooperating unit. For example, a warp using a `16×8` instruction with
   `factor=(2,2)` owns a `32×16` output piece at a time. Eight pieces cover a `64×64`
   output. Units take additional pieces when needed and share workgroup synchronization
-  even if some have no piece. A third factor can group successive K instructions.
+  even if some have no piece. Each piece holds the declared `K`.
   B200's whole-workgroup instruction uses its native grouping for any `factor`.
-  The tile size and the caller's outer K loop stay fixed.
 
-With a workspace, [`mxu_shape(work)`](@ref KernelAbstractions.mxu_shape) returns the
-declared whole-workgroup shape. `mxu_width(work)` is the number of work-items taking
-part in one cooperating unit. `mxu_index(work)` and `mxu_count(work)` are the 1-based
+For any of the three areas, [`mxu_shape(c)`](@ref KernelAbstractions.mxu_shape) returns the
+declared whole-workgroup shape. `mxu_width(c)` is the number of work-items taking
+part in one cooperating unit. `mxu_index(c)` and `mxu_count(c)` are the 1-based
 unit number and number of units **within this workgroup**. On a warp-based NVIDIA
 path a `16×16` workgroup has eight units of 32. On a B200 a kernel with one
-`64×64×64` Float16-to-Float32 workspace and at least 128 work-items can use the
-native SM100 path. A `16×8` or `16×16` group then acts as one unit. An `8×8`
-group or a kernel declaring multiple workspaces uses warp register instructions.
-For a longer K, the B200 adapter also supports 64×64 and 128×128 output tiles with
-256 work-items, and a 128×256 output tile with 256 or 384. It stages 128 K values at a
-time for the first shape and 32 for either 128-row shape. The caller can supply
-the full K region even when the shape or precision selects the register path.
+Float16-to-Float32 declaration of a 64×64 output and at least 128 work-items can use the
+native SM100 path, as can 128×128 with 256 work-items and 128×256 with 256 or 384.
+`K` has to be a multiple of 16 up to 128: A and B are then shared memory of that depth.
+A `16×8` or `16×16` group then acts as one unit. An `8×8` group or a kernel with
+several declarations uses warp register instructions.
 
 ### Workgroup participation
 
@@ -349,10 +355,10 @@ A workgroup executes each tile update collectively. Keep every branch around the
 uniform across the workgroup. An explicit workgroup size is rounded up to a whole
 cooperating subgroup if necessary. The ordinary kernel body still sees the requested
 logical indices and workgroup size. Inside `@uniform`, every physical work-item
-participates. A cooperative copy can use `mxu_width(work) * mxu_count(work)` as its
+participates. A cooperative copy can use `mxu_width(c) * mxu_count(c)` as its
 stride to give every physical lane distinct elements. With `prod(@groupsize())` as the
 stride, guard the copy with `@index(Local, Linear) <= prod(@groupsize())` when the group is padded.
-Keep the collective itself outside that guard. A kernel with a workspace and [`@groupreduce`](@ref)
+Keep the collective itself outside that guard. A kernel with work areas and [`@groupreduce`](@ref)
 or [`@groupscan`](@ref) needs a group size divisible by the subgroup width.
 
 To report a data error, let each work-item compute a Boolean `invalid_here` with a
@@ -369,10 +375,10 @@ bad = @groupreduce(|, invalid_here, false)
 end
 ```
 
-KA releases the workspace on this return. After `synchronize(backend)`, the host can
+KA releases the work areas on this return. After `synchronize(backend)`, the host can
 inspect `Array(failed)` and raise an exception. Earlier completed updates remain in C.
 Code that can throw independently in a single work-item can run in a subsequent kernel
-after the MXU workspace has been released.
+after the work areas have been released.
 
 The global-input, shared-output example in `examples/tensor_matmul_shared.jl` keeps
 `C` in [`@localmem`](@ref) across the outer K loop. Operand and output tiles can use
@@ -407,12 +413,10 @@ defines its arithmetic. The integer accumulators wrap around like Julia's. On NV
 ### [In software](@id mxu_software)
 
 When the selected device has no native implementation for a supported precision, each
-lane computes its output directly from the supplied matrices in Julia. It reads the
-initial C, converts the inputs to the requested precisions, accumulates successive K
-terms and writes the valid output. This path needs no shared scratch. Register-based
-hardware keeps its fragments in registers. The native B200 path reserves shared
-operand panels and tensor memory at workgroup entry, reuses them for every update and
-releases tensor memory at exit. No update allocates workspace.
+lane computes its output in Julia. Its areas hold the lane's rows of A, columns of B and
+elements of C, converted to the requested precisions. Register-based hardware keeps its
+areas in registers. The native B200 path reserves shared memory for A and B and tensor
+memory for C at workgroup entry and releases them at exit. No other call allocates.
 
 ## Launching kernels
 
