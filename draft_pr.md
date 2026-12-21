@@ -2,7 +2,7 @@
 
 Draft proposal to integrate tensorcores/matrix-multiply-units, so-called MXUs into KA. Summary: abstract the idea that a matmul is happening within a workgroup through a number of warps in sync of a user-selected number of tiles. Padding of tiles and threads is integrated. All matmul-like units, including the CPU AMX and similar, can fit into that structure, provided the hardware-plugins exist (CPU AMX still needs one), demonstrated through integration of several generations of NVIDIA architecture. Library source grows 11.3% by line count. The fastest precompile took 0.50 s longer than `main`. Five existing kernels generated identical optimized device LLVM.
 
-This is a first proposal draft tested on RTX PRO 6000 Blackwell Server Edition, B200, Intel Max 1550 and AMD MI210, MI250, MI300X and MI350X (RTX 4060 and H100 testing is pending), but the performance is still underwhelming so work in progress. The API is still under review and construction. The existing hardware integrations can be extended with more instructions: see the [instruction coverage](#instruction-coverage-of-the-backend-packages) and the [AMDGPU.jl branch](https://github.com/evelyne-ringoot/AMDGPU.jl/tree/er/mfma-cdna-extensions) that wraps 32 MFMA instructions. Discussion, comments, ideas, contributions welcome. A lot of the performance relies on writing the kernel in a parametric way, where parameters (tiles) are then optimized by hardware: users can write generic code, and then without hardware-specific knowledge beyond what a tensorcore is, run a parameter search.
+This is a first proposal draft tested on RTX PRO 6000 Blackwell Server Edition, B200, H100 NVL and SXM, H200, Intel Max 1550 and AMD MI210, MI250, MI300X and MI350X (RTX 4060 testing is pending), but the performance is still underwhelming so work in progress. The API is still under review and construction. The existing hardware integrations can be extended with more instructions: see the [instruction coverage](#instruction-coverage-of-the-backend-packages) and the [AMDGPU.jl branch](https://github.com/evelyne-ringoot/AMDGPU.jl/tree/er/mfma-cdna-extensions) that wraps 32 MFMA instructions. Discussion, comments, ideas, contributions welcome. A lot of the performance relies on writing the kernel in a parametric way, where parameters (tiles) are then optimized by hardware: users can write generic code, and then without hardware-specific knowledge beyond what a tensorcore is, run a parameter search.
 
 ## Proposal
 
@@ -96,16 +96,18 @@ Shapes are M×N×K of one instruction. Devices that are not listed run in softwa
 
 | Hardware | Instruction | Inputs → accumulator, shape | Instruction comes from | Workgroup checks passed |
 | --- | --- | --- | --- | --- |
-| NVIDIA, compute capability 7.0 and later | `mma.sync`, per warp | FP16 → FP32 or FP16: four 8×8×4 (7.0), 16×8×8 (7.5), 16×8×16 (8.0). From 7.5 also 8-bit integers → Int32. From 8.0 also BF16 → FP32 and FP64 → FP64 | this PR, through LLVM's intrinsics | RTX PRO 6000: 196 |
+| NVIDIA, compute capability 7.0 and later | `mma.sync`, per warp | FP16 → FP32 or FP16: four 8×8×4 (7.0), 16×8×8 (7.5), 16×8×16 (8.0). From 7.5 also 8-bit integers → Int32. From 8.0 also BF16 → FP32 and FP64 → FP64 | this PR, through LLVM's intrinsics | RTX PRO 6000: 196, H100 SXM: 244 |
 | NVIDIA B200 (SM100a/f) | `tcgen05.mma`, per workgroup | FP16 → FP32, output tiles of 64×64, 128×128 and 128×256 | this PR, as PTX text | B200: 289 |
+| NVIDIA Hopper (SM90a) | `wgmma.mma_async`, per 128-thread warpgroup | FP16 → FP32, 64×N×16 with N from 8 to 256 in steps of 8 | this PR, as PTX text | H200: 260 |
 | Intel Max 1550 (Xe-HPC) | `dpas`, per 16-lane sub-group | FP16 → FP32, 8×16×16 | [oneAPI.jl#815](https://github.com/JuliaGPU/oneAPI.jl/pull/815), merged | Max 1550: 134 |
 | AMD Instinct MI200, MI300, MI350 | MFMA, per 64-lane wavefront | FP16 and BF16 → FP32 at 16×16×16, FP32 at 16×16×4 | [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284), merged | MI210, MI250, MI300X, MI350X: 137 each after the API change, and AMDGPU.jl's ROCm CI target |
 | AMD RDNA 3 | WMMA, per 32-lane wave | FP16 and BF16 → FP32 at 16×16×16 | AMDGPU.jl | not run |
 | Apple GPUs | software | – | [Metal.jl#1233](https://github.com/JuliaGPU/Metal.jl/pull/1233), merged, has the operands for an adapter | not run |
 | CPU (PoCL) | software | – | – | 127 |
 
-The public kernel's assembly shows the instruction on every device that ran: `mma.sync` on RTX PRO,
-`tcgen05.mma` on B200, `dpas.8x8` on Max 1550 and `v_mfma_` for FP16, BF16 and FP32 on the AMD GPUs.
+The public kernel's assembly shows the instruction on every device that ran: `mma.sync` on RTX PRO
+and H100 NVL (`m16n8k16`, `sm_90a`, no `tcgen05`), `wgmma.mma_async` on H200 (`m64n32k16` and
+`m64n256k16`, no `mma.sync`), `tcgen05.mma` on B200, `dpas.8x8` on Max 1550 and `v_mfma_` for FP16, BF16 and FP32 on the AMD GPUs.
 [AMD handoff](brief_hardware_agents.md) · [H100 handoff](brief_h100.md)
 
 - **What the suite covers.** Seeded C, clipped edges, all eight placements of A, B and C in global
@@ -150,11 +152,33 @@ FP16 tensor peak.
 <tr><td>4096×4096</td><td align="right">353.8</td><td align="right">9,892.9</td><td align="right">900.3</td><td align="right">29.7</td><td align="right">8.5</td><td align="right">11.7</td></tr>
 <tr><td rowspan="2">MI350X</td><td rowspan="2" align="right">144.2</td><td rowspan="2" align="right">2,300</td><td>512×512</td><td align="right">24.4</td><td align="right">34.5</td><td align="right">32.5</td><td align="right">0.48</td><td align="right">5.4</td><td align="right">0.36</td></tr>
 <tr><td>4096×4096</td><td align="right">183.9</td><td align="right">9,745.7</td><td align="right">890.2</td><td align="right">32.5</td><td align="right">9.8</td><td align="right">6.7</td></tr>
-<tr><td>H100</td><td align="right">67</td><td align="right">989.5</td><td colspan="7" align="center">pending</td></tr>
+<tr><td rowspan="2">H100 NVL</td><td rowspan="2" align="right">60</td><td rowspan="2" align="right">835.5</td><td>512×512</td><td align="right">24.3</td><td align="right">62.7</td><td align="right">35.5</td><td align="right">1.3</td><td align="right">7.1</td><td align="right">0.90</td></tr>
+<tr><td>4096×4096</td><td align="right">301.3</td><td align="right">24,227.2</td><td align="right">2,133.9</td><td align="right">54.6</td><td align="right">9.5</td><td align="right">7.7</td></tr>
+<tr><td rowspan="2">H200</td><td rowspan="2" align="right">67</td><td rowspan="2" align="right">989.5</td><td>512×512</td><td align="right">37.6</td><td align="right">57.0</td><td align="right">34.8</td><td align="right">0.72</td><td align="right">7.0</td><td align="right">0.78</td></tr>
+<tr><td>4096×4096</td><td align="right">263.4</td><td align="right">22,197.4</td><td align="right">1,027.8</td><td align="right">52.7</td><td align="right">9.2</td><td align="right">13.5</td></tr>
 </table>
 
 - **Above the FP32 peak.** At 4096² the tensor kernel reaches 228 TFLOP/s on B200 and
   45.93 TFLOP/s on Max 1550, where the FP32 peaks are 75 and 26.2 TFLOP/s.
+- **H100 NVL.** The tensor column is the fastest launch of a sweep over `workgroupsize`, `tile`,
+  `factor` and `step` with the benchmark's seeded check: 115 launches at 4096² and 125 at 512²,
+  all exact. With the example's defaults the fastest of three benchmark runs took 46.6 µs at 512²
+  and 2,251.7 µs at 4096². 10% of the dense peak at 4096² needs 1,645 µs; the fastest launch
+  reaches 7.7%. The default 4096² kernel uses 255 registers and spills 32 bytes, the 64×64 kernel
+  110 registers and none. At 4096² a step of 32 or 64 took 3,671.7 or 4,899.0 µs, so the
+  benchmark's 16 stays. With the old API (`d387292`) on the same card, the defaults took 46.3 µs
+  at 512² and 3,785.9 µs at 4096², the faster of two runs in the order old, new, new, old.
+  The suite ran on an H100 SXM with the same software. These are `mma.sync` timings: this tree
+  uses `wgmma` on Hopper, which only the H200 has run.
+- **H200.** The tensor kernel uses `wgmma`. Each warpgroup of 128 work-items is a unit with a
+  64×N piece of the tile, and A and B are B200's shared panels with descriptor version 0. The
+  tensor column is the fastest launch of a sweep: 59 launches at 4096² and 50 at 512², all exact.
+  At 4096² the fastest is the example's default, and 512² is fastest with a `(64, 32)` tile.
+  Against `mma.sync` at `05bf345` on the same card, in the order old, new, new, old, the
+  defaults took 1,031.3 instead of 2,069.3 µs at 4096², 40.8 instead of 59.3 µs at 512², 72.4
+  instead of 109.7 µs at 1024² and 383.3 instead of 621.3 µs at 2048². At 1031² they took 213.4
+  instead of 108.0 µs. [Unaligned shared panels](#future-extensions)
+  The kernels use 142 registers, 255 at 4096², and do not spill. The suite ran on the H200.
 - **rocBLAS is faster.** With the same FP16 inputs, rocBLAS takes a third of the tensor kernel's
   time at 4096² on MI210 and MI250, two fifths on MI300X and a fifth on MI350X. At 512² it is 1.2
   to 1.6 times as fast.
@@ -193,19 +217,23 @@ FP16 tensor peak.
 
 **Launch parameters.** They are keywords of the example, as in
 `optimized_matmul!(backend, C, A, B; step = 32, workgroupsize = (16, 16), tile = (128, 128), factor = (4, 2))`.
-The benchmark picks `step` per tile from the selected instruction: on B200's native path 128 for
-64×64 and 64 for 128×256, on register instructions 32 and 16.
+The benchmark picks `step` per tile from the selected instruction: on the native paths of B200 and
+Hopper 128 for 64×64 and 64 for 128×256, on register instructions 32 and 16.
 A factor counts native fragments: 16×8 outputs on NVIDIA, 8×32 on Max 1550 and 16×16 on AMD.
 
 | GPU | Matrix | `workgroupsize` | `tile` | `factor` |
 | --- | --- | --- | --- | --- |
-| every GPU | 512² | `(16, 16)` | `(64, 64)` | `(2, 2)` |
-| RTX PRO 6000 Server, B200 | 4096² | `(16, 16)` | `(128, 256)` | `(4, 8)` |
+| every GPU but H100 NVL and H200 | 512² | `(16, 16)` | `(64, 64)` | `(2, 2)` |
+| RTX PRO 6000 Server, B200, H200 | 4096² | `(16, 16)` | `(128, 256)` | `(4, 8)` |
 | Max 1550 | 4096² | `(16, 16)` | `(128, 128)` | `(4, 2)` |
 | MI210, MI250, MI300X | 4096² | `(16, 16)` | `(128, 64)` | `(4, 2)` |
 | MI350X | 4096² | `(8, 8)` | `(64, 64)` | `(4, 4)` |
+| H100 NVL | 512² | `(8, 8)` | `(32, 32)` | `(2, 2)` |
+| H100 NVL | 4096² | `(8, 8)` | `(128, 64)` | `(4, 8)` |
+| H200 | 512² | `(16, 16)` | `(64, 32)` | `(2, 2)` |
 
-The first two rows are the example's tile and factor defaults.
+The first two rows are the example's tile and factor defaults. H100 NVL used `step = 64` at 512²
+and 16 at 4096², H200 128 at 512² and 64 at 4096².
 
 **Software.**
 
@@ -213,11 +241,13 @@ The first two rows are the example's tile and factor defaults.
 | --- | --- | --- | --- |
 | RTX PRO 6000 Server | Julia 1.13.3, CUDACore 6.6.0, driver 620.70.06, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_120a` | 0.4 | `er/tensorcores` after the API change, 2026-12-19, faster of two runs |
 | B200 | Julia 1.13.3, CUDACore 6.6.0, driver 620.70.06, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_100a` | 0.4 | `er/tensorcores` after the API change, 2026-12-19, faster of two runs |
+| H100 NVL | Julia 1.13.4, CUDACore 6.6.0 (CUDA.jl `main` at `bce7f65`), driver 620.70.10, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_90a` | 0.4 | `05bf345`, 2026-12-20, vendor and previous KA the fastest of three runs, tensor kernel the fastest launch of the sweep |
+| H200 | Julia 1.13.4, CUDACore 6.6.0 (CUDA.jl `main` at `bce7f65`), driver 620.70.10, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_90a` | 0.4 | `05bf345` with this `wgmma` code, 2026-12-20, vendor and previous KA the fastest of four runs, tensor kernel the fastest launch of the sweep |
 | Max 1550, one stack | Julia 1.13.3, oneAPI.jl `main` at `7638c9a` with the [edit](#dependencies), oneMKL 2026.2.0, Intel compute runtime 25.18.33578 | 0.4 | `5cbaa45`, 2026-12-18, second of two runs |
 | MI210, MI250, MI300X, MI350X | Julia 1.13.4, AMDGPU.jl `main` at `96c2802`, ROCm 10.2.1, rocBLAS 5.8.0 | 0.4 | `9fa97d8`, 2026-12-18, each cell the faster of two runs, one run of the two KA columns on MI250 and MI300X |
 
 The Max 1550 and the four AMD GPUs ran this branch after the rebase onto `main` on 2026-12-18,
-before the API change. The NVIDIA GPUs ran it after the API change.
+before the API change. The NVIDIA GPUs ran it after the API change, and the H200 with `wgmma`.
 [Dependencies](#dependencies)
 
 ### AMD before and after the API change
@@ -259,6 +289,7 @@ Sources: [NVIDIA dense tensor peaks](https://docs.cloud.google.com/compute/docs/
 [RTX PRO Server](https://www.nvidia.com/en-us/data-center/rtx-pro-6000-blackwell-server-edition/) ·
 [HGX B200](https://www.nvidia.com/en-us/data-center/hgx/) ·
 [H100](https://www.nvidia.com/en-us/data-center/h100.html) ·
+[H200](https://www.nvidia.com/en-us/data-center/h200/) ·
 [Intel Xe-core rates](https://www.intel.com/content/www/us/en/docs/oneapi/optimization-guide-gpu/2024-2/intel-xe-gpu-architecture.html) ·
 [Max 1550](https://www.intel.com/content/www/us/en/products/sku/232873/intel-data-center-gpu-max-1550/specifications.html) ·
 [MI210](https://www.amd.com/content/dam/amd/en/documents/instinct-business-docs/product-briefs/instinct-mi210-brochure.pdf) ·
@@ -266,20 +297,24 @@ Sources: [NVIDIA dense tensor peaks](https://docs.cloud.google.com/compute/docs/
 [MI300X](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/data-sheets/amd-instinct-mi300x-data-sheet.pdf) ·
 [MI350X](https://www.amd.com/en/products/accelerators/instinct/mi350/mi350x.html)
 
-Derived: H100 is half of NVIDIA's 1,979 TFLOP/s, which assumes sparsity. Max 1550 is Intel's rate
+Derived: H100 NVL and H200 are half of NVIDIA's 1,671 and 1,979 TFLOP/s, which assume sparsity. Max 1550 is Intel's rate
 per Xe-core times 64 Xe-cores and 1.6 GHz. One MI250 die is half the card.
 
 ## Open items
 
-- **H100 and RTX 4060.** Not run and not timed. [H100 handoff](brief_h100.md)
+- **RTX 4060.** Not run and not timed.
+- **H100 NVL at 1031².** The new API is 3.6% slower than `d387292`: 113.9 µs against 109.9 µs,
+  the faster of two runs each. Its generated code is not compared yet.
 - **RTX PRO 6000.** Needs a rerun of the suite: it passed 196 checks before the last view checks
   were added.
 - **This tree.** The Max 1550 and the four AMD GPUs have run the branch rebased
-  onto `main` and without #990. The NVIDIA results are from before the rebase. The docs build
+  onto `main` and without #990, the H100s ran it at `05bf345` and the H200 ran `05bf345` with
+  this `wgmma` code. The RTX PRO and B200 results are from before the rebase. The docs build
   has not run on it either.
 - **Reads without bounds checks (`56b4018`).** It changes the shared read path: Max 1550 and
   the NVIDIA GPUs need to re-run the suite and their timings. MI300X has not timed it.
   [Before and after](#amd-before-and-after-the-api-change)
+- **`wgmma` on an H100.** Only the H200 has run it. The H100s ran `mma.sync`.
 - **KernelInterface 0.5.** NVIDIA has run only on 0.4.
 - **RDNA 3.** Compiled for gfx1100, never run.
 - **Upstream.** #990 is open, and the oneAPI.jl and AMDGPU.jl PRs are merged but not released.
@@ -389,7 +424,18 @@ The branch is on KernelInterface 0.4 and does not load with the released backend
 
 ## Future extensions
 
-- **Hopper.** `wgmma` needs four-warp participation, shared descriptors and completion.
+- **Faster `wgmma`.** At 4096² the H200 reaches 13.5% of the dense peak and cuBLAS 52.7%. Each
+  K step waits for its panel copies and for its multiplies, the panels are single-buffered in
+  the 48 KiB of static shared memory and they are not swizzled. Double buffering needs dynamic
+  shared memory. No profile has been taken.
+- **Unaligned shared panels.** B200's `tcgen05` path and Hopper's `wgmma` path copy A and B into
+  shared panels with 16-byte `cp.async`, which needs 16-byte aligned columns. With 1031 FP16
+  rows a column is 2,062 bytes, so every tile falls back to one checked read and one 2-byte
+  shared store per element. On the H200 `wgmma` took 213.4 µs at 1031² against 108.0 µs
+  for `mma.sync`, which reads each warp's registers directly, and 72.4 µs at 1024². B200 uses
+  the same loader and was not measured at 1031². A faster path could read aligned 16-byte words
+  and shift them into place; padding the leading dimension to a multiple of 8 avoids the
+  fallback. [Panel loader](ext/CUDACoreExt.jl)
 - **NVIDIA fragment loads and stores.** `ldmatrix`, `stmatrix` and `movmatrix` load, store and
   transpose an `mma.sync` fragment for a whole warp. LLVM has the intrinsics. Neither CUDA.jl
   nor this PR uses them.
@@ -460,7 +506,8 @@ rows were read from vendor documentation, LLVM and the package sources, last che
 | NVIDIA | `wmma` 4-bit 8×8×32, 1-bit 8×8×128, saturating 8-bit | sm_72 to sm_80 | missing | not used |
 | NVIDIA | `mma.sync` FP16, BF16, FP64 8×8×4 and same-sign 8-bit integers, 8×8×4 to 16×8×32 | sm_70 to sm_80 | missing | registered, through the LLVM intrinsics |
 | NVIDIA | `mma.sync` TF32, FP64 16×8×K, mixed-sign and saturating 8-bit, 4-bit, 1-bit, FP8, FP6/FP4, block scaling, sparse | sm_75 to sm_120 | missing | not registered |
-| NVIDIA | `wgmma.mma_async` | sm_90a | missing, and LLVM has no intrinsic | not registered |
+| NVIDIA | `wgmma.mma_async` FP16 → FP32, A and B from shared memory | sm_90a | missing, and LLVM has no intrinsic | registered, as inline PTX |
+| NVIDIA | `wgmma.mma_async` FP16 → FP16, BF16, TF32, FP8, 8-bit, A from registers, sparse | sm_90a | missing, and LLVM has no intrinsic | not registered |
 | NVIDIA | `tcgen05.mma` FP16 → FP32 | Blackwell data center | missing | registered, as inline PTX |
 | NVIDIA | `tcgen05.mma` BF16, TF32, FP8/FP6/FP4, 8-bit, block scaling, sparse | Blackwell data center | missing | not registered |
 | Intel | `dpas` FP16 → FP32 at 8×16×16 | Xe-HPC | oneAPI.jl#815 | registered |
