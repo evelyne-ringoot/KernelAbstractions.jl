@@ -159,9 +159,9 @@ FP16 tensor peak.
   time at 4096² on MI210 and MI250, two fifths on MI300X and a fifth on MI350X. At 512² it is 1.2
   to 1.6 times as fast.
   [More AMD instructions](#future-extensions)
-- **AMD after the API change.** The API change made the tensor kernel about twice as slow on
-  AMD. With the reads without bounds checks restored (`56b4018`), MI210 and MI350X are faster than
-  before at 4096² and up to 36% slower at 512². The AMD rows above are from before the API change.
+- **AMD after the API change.** The API change made the tensor kernel 1.9 to 2.7 times as slow
+  on AMD. With the reads without bounds checks restored (`56b4018`), MI210, MI250 and MI350X are
+  faster than before at 4096² and 18% to 35% slower at 512².
   [Before and after](#amd-before-and-after-the-api-change)
 - **FP32 vendor GEMMs.** The vendor column is an FP32 GEMM on Max 1550 only. oneMKL reaches 97%
   of its FP32 peak at 4096². rocBLAS in FP32 selects FP32 MFMA kernels and takes 3,523.3 µs on
@@ -225,7 +225,8 @@ before the API change. The NVIDIA GPUs ran it after the API change.
 Tensor kernel in µs before the API change (`d387292`), after it (`05bf345`) and with the fix
 (`56b4018`), with the same AMDGPU.jl (`main` at `96c2802`) and packages, the faster of two runs
 of each. Before and after ran on the same node in the order old, new, new, old; the fix ran in a
-later job with both again, which matched these columns within 2%. 512² uses the defaults. 4096²
+later job with both again, which matched these columns within 2% at 512². 512² uses the
+default launch, with step 256 before the API change and 32 after. 4096²
 uses the fastest launch parameters measured on that revision. After the API change these are
 `(8, 8)`, `(64, 64)`, `(4, 4)` on every GPU. With the fix they are the example's defaults, within
 1.5% of the fastest found.
@@ -233,25 +234,24 @@ uses the fastest launch parameters measured on that revision. After the API chan
 | GPU | 512² before | 512² after | 512² fixed | 4096² before | 4096² after | 4096² fixed |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | MI210 | 66.4 | 125.3 | 82.5 | 3,648.8 | 8,190.4 | 3,624.2 |
-| MI250, one die | 63.6 | 121.7 | pending | 3,746.9 | 8,391.6 | pending |
+| MI250, one die | 63.6 | 121.7 | 74.8 | 3,746.9 | 8,391.6 | 3,603.3 |
 | MI300X | 39.4 | 78.5 | pending | 904.1 | 2,471.5 | pending |
 | MI350X | 32.3 | 69.1 | 43.7 | 864.0 | 2,318.7 | 789.8 |
 
 - **Cause: the K loop checked every read.** Before the API change, blocks inside A and B ran a
   loop without checks: at 512² on MI210, 78 instructions around 4 MFMA. After it, the one loop
-  checked every element: 930 instructions around 8 MFMA with 40 conditional branches. The old
-  tree with only those reads turned off reproduces 73% to 103% of the slowdown on MI350X.
+  checked every element: 930 instructions around 8 MFMA with 40 conditional branches.
 - **Fix.** Every register layout again reads a step that lies inside A or B without checks,
-  after one check per load. Edge tiles and short steps keep the zero-filling reads. Registers
-  stay within 12 of `05bf345`, with no scratch memory. [Loads](src/mxu.jl)
-- **Remaining gap.** From 512² to 2048² the fix is 23% to 36% slower than before the API
-  change, and within 8% at 1031². Its loop holds both reads behind a branch per load: 877
-  instructions around 8 MFMA at 512² on MI350X.
+  after one check per load. Edge tiles, short steps and Max 1550's unaligned columns keep the
+  zero-filling reads. The kernel uses at most 12 more vector registers than at `05bf345`, with
+  the same occupancy and no scratch memory. [Loads](src/mxu.jl)
+- **Remaining gap.** At 512², 1024² and 2048² the fix is 18% to 35% slower than before the API
+  change, and within 8% at 1031². Its loop holds both reads behind a branch per load: 1,097
+  instructions around 8 MFMA at 512² on MI210.
 - **Step.** With the fix, `matmul_step`'s 16 is the fastest step at 4096² with the 128×256
   tile. At 512², 128 or 256 is about 10% faster than its 32.
 - **Checks.** With the fix, the results are exact at 64², 512², 1031² and 67², and the suite
-  passes 137 of 137 on MI210 and MI350X, with `v_mfma_` for FP16, BF16 and FP32. At `05bf345`
-  the suite passed on all four GPUs and AMDGPU.jl's CI target passed with 4 broken. The suite
+  passes 137 of 137 on MI210, MI250 and MI350X, with `v_mfma_` for FP16, BF16 and FP32. The suite
   takes 8 to 15 minutes, where it took one to two before the API change.
 
 ### Peak rates
@@ -275,11 +275,11 @@ per Xe-core times 64 Xe-cores and 1.6 GHz. One MI250 die is half the card.
 - **H100 and RTX 4060.** Not run and not timed. [H100 handoff](brief_h100.md)
 - **RTX PRO 6000.** Needs a rerun of the suite: it passed 196 checks before the last view checks
   were added.
-- **This tree.** The Max 1550 and the four AMD GPUs have run the branch as it is now, rebased
+- **This tree.** The Max 1550 and the four AMD GPUs have run the branch rebased
   onto `main` and without #990. The NVIDIA results are from before the rebase. The docs build
   has not run on it either.
-- **Reads without bounds checks (`56b4018`).** MI250 and MI300X have not timed it. NVIDIA's
-  register layouts read the same way, so the RTX PRO 6000 rows predate it and H100 needs it.
+- **Reads without bounds checks (`56b4018`).** MI300X has not timed it. NVIDIA's
+  register layouts read the same way, so the RTX PRO 6000 rows predate it.
   [Before and after](#amd-before-and-after-the-api-change)
 - **KernelInterface 0.5.** NVIDIA has run only on 0.4.
 - **RDNA 3.** Compiled for gfx1100, never run.
@@ -382,8 +382,8 @@ The branch is on KernelInterface 0.4 and does not load with the released backend
 - **Padding.** On CUDA a launch of 48 work-items runs on 64 lanes and keeps the 48 logical
   indices. A kernel that also uses a group reduction or scan rejects it: supply a multiple of 32.
 - **Max 1550 operand reads.** Vector loads need dense FP16 operands with 4-byte aligned columns
-  and K panels in multiples of 16. An odd row count, a strided view or a clipped edge tile uses
-  checked scalar reads: 1031² takes 5.5× as long as 1024² with the same launch. C is seeded and
+  and K panels in multiples of 16. A strided view uses scalar reads without checks, and an odd
+  row count or a clipped edge tile checked scalar reads: 1031² takes 5.5× as long as 1024² with the same launch. C is seeded and
   stored element by element. [Intel source](ext/oneAPIExt.jl)
 - **Name clash.** A local function named like an imported `mxu_muladd!` can trigger the
   missing-workspace error. Give it another name.
