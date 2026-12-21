@@ -241,9 +241,8 @@ uses the fastest launch parameters measured on that revision. After the API chan
 - **Cause: the K loop checked every read.** Before the API change, blocks inside A and B ran a
   loop without checks: at 512² on MI210, 78 instructions around 4 MFMA. After it, the one loop
   checked every element: 930 instructions around 8 MFMA with 40 conditional branches.
-- **Fix.** Every register layout again reads a step that lies inside A or B without checks,
-  after one check per load. Edge tiles, short steps and Max 1550's unaligned columns keep the
-  zero-filling reads. The kernel uses at most 12 more vector registers than at `05bf345`, with
+- **Fix.** On AMD, a step that lies inside A or B is again read without checks, after one
+  check per load. Edge tiles and short steps keep the zero-filling reads. The kernel uses at most 12 more vector registers than at `05bf345`, with
   the same occupancy and no scratch memory. [Loads](src/mxu.jl)
 - **Remaining gap.** At 512², 1024² and 2048² the fix is 18% to 35% slower than before the API
   change, and within 8% at 1031². Its loop holds both reads behind a branch per load: 1,097
@@ -278,8 +277,8 @@ per Xe-core times 64 Xe-cores and 1.6 GHz. One MI250 die is half the card.
 - **This tree.** The Max 1550 and the four AMD GPUs have run the branch rebased
   onto `main` and without #990. The NVIDIA results are from before the rebase. The docs build
   has not run on it either.
-- **Reads without bounds checks (`56b4018`).** MI300X has not timed it. NVIDIA's
-  register layouts read the same way, so the RTX PRO 6000 rows predate it.
+- **Reads without bounds checks (`56b4018`).** It changes the shared read path: Max 1550 and
+  the NVIDIA GPUs need to re-run the suite and their timings. MI300X has not timed it.
   [Before and after](#amd-before-and-after-the-api-change)
 - **KernelInterface 0.5.** NVIDIA has run only on 0.4.
 - **RDNA 3.** Compiled for gfx1100, never run.
@@ -382,8 +381,8 @@ The branch is on KernelInterface 0.4 and does not load with the released backend
 - **Padding.** On CUDA a launch of 48 work-items runs on 64 lanes and keeps the 48 logical
   indices. A kernel that also uses a group reduction or scan rejects it: supply a multiple of 32.
 - **Max 1550 operand reads.** Vector loads need dense FP16 operands with 4-byte aligned columns
-  and K panels in multiples of 16. A strided view uses scalar reads without checks, and an odd
-  row count or a clipped edge tile checked scalar reads: 1031² takes 5.5× as long as 1024² with the same launch. C is seeded and
+  and K panels in multiples of 16. An odd row count, a strided view or a clipped edge tile uses
+  checked scalar reads: 1031² takes 5.5× as long as 1024² with the same launch. C is seeded and
   stored element by element. [Intel source](ext/oneAPIExt.jl)
 - **Name clash.** A local function named like an imported `mxu_muladd!` can trigger the
   missing-workspace error. Give it another name.
