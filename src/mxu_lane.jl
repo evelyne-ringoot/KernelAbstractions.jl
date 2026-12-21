@@ -39,6 +39,9 @@ Base.size(tile::MXUTileView) = tile.size
     mxu_get(T, tile.parent, tile.i + i, tile.j + j)
 @inline Base.setindex!(tile::MXUTileView, x, i::Int, j::Int) =
     mxu_set!(tile.parent, tile.i + i, tile.j + j, x)
+# A whole block covers its tiles, so their reads skip the tile's bounds as well.
+@inline mxu_get(::Type{T}, tile::MXUTileView{<:Any, <:MXUWhole}, i, j) where {T} =
+    mxu_get(T, tile.parent, tile.i + i, tile.j + j)
 @inline mxu_load_operand(layout::MXURegisterLayout, tile::MXUTileView{<:Any, <:MXUDense}, i, j) =
     mxu_load_operand(layout, tile.parent, tile.i + i, tile.j + j)
 

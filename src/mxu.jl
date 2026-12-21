@@ -118,6 +118,7 @@ mxu_words(::Type{T}, R::Type{Tuple{W, Vararg{W, N}}}) where {T, W, N} =
 # Construct LLVM vector words directly so their elements stay in registers.
 @inline mxu_word(::Type{R}, x) where {R} = reinterpret(R, x)
 @inline mxu_word(::Type{R}, x::Tuple{R}) where {R} = only(x)
+@inline mxu_word(::Type{R}, x::R) where {R} = x
 @inline mxu_word(::Type{Tuple{VecElement{T}, Vararg{VecElement{T}, N}}}, x::Tuple{T, Vararg{T, N}}) where {T, N} =
     map(VecElement, x)
 
@@ -129,12 +130,19 @@ mxu_words(::Type{T}, R::Type{Tuple{W, Vararg{W, N}}}) where {T, W, N} =
         position(e) = (i, j) .+ (@inline layout.position((word - 1) * per + e))
         mxu_word(W, mxu_load_values(position, T, X, Val(per)))
     end
-    return reinterpret(R, words)
+    return mxu_word(R, words)
 end
 
-# A K loop whose reads all lie inside A and B and become vector loads runs on the region
-# below, chosen once per loop. Other layouts keep their bounds-checked reads, so a kernel
-# compiles one K loop.
+# A load whose whole step lies inside A or B reads it without a bounds check per element:
+# with vector loads where the layout and dense memory allow, otherwise through MXUWhole.
+
+# X, where the caller has checked a block of reads.
+struct MXUWhole{T, X <: AbstractMatrix{T}} <: AbstractMatrix{T}
+    parent::X
+end
+Base.size(X::MXUWhole) = size(X.parent)
+@inline mxu_get(::Type{T}, X::MXUWhole, i, j) where {T} =
+    convert(T, @inbounds X.parent[mxu_indices(X.parent, i, j)...])
 
 # Dense device memory: the address of its first element and the bytes between its columns.
 struct MXUDense{T, AS} <: AbstractMatrix{T}
@@ -159,10 +167,10 @@ struct MXUColumn{I}
 end
 @inline (column::MXUColumn)(e) = (e, column.col)
 
-# The rows×cols block at (i, j) of X as this lane reads it with vector loads, or nothing.
+# The rows×cols block at (i, j) of X as this lane reads it without bounds checks, or nothing.
 @inline mxu_whole(layout, X, i, j, rows, cols) =
     i + rows - 1 <= size(X, 1) && j + cols - 1 <= size(X, 2) ? mxu_whole(layout, X, i, mxu_dense(X)) : nothing
-@inline mxu_whole(layout, X, i, dense) = nothing
+@inline mxu_whole(layout, X, i, dense) = MXUWhole(X)
 # A vector load is declared 4-byte aligned, which the address, the column stride and the
 # register size must keep. Its 32-bit column product is one multiply on every device.
 @inline function mxu_whole(layout::MXURegisterLayout{T, R, <:MXUColumn}, X, i, D::MXUDense{T}) where {T, R}
