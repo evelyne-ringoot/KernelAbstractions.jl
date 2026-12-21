@@ -225,17 +225,45 @@ end
     out[i] = total
 end
 
-# CUDA's baseline sm_100 target uses warp MMA even on a physical B200.
+# CUDA's baseline sm_100 target uses warp MMA even on a physical B200. The second value names
+# the whole-workgroup instruction of an `sm_100a/f` or `sm_90a` target.
 function workgroup_mxu_cuda_target(cuda, backend)
-    cuda !== nothing && backend isa cuda.CUDABackend || return (false, false, false)
+    cuda !== nothing && backend isa cuda.CUDABackend || return (false, nothing)
     cc = cuda.CUDACore
     dev = cc.device()
-    capability = cc.capability(dev)
+    capability, sm = cc.capability(dev), cc.compiler_config(dev).params.sm
     warp = capability >= v"7.0" && (capability != v"7.5" || cuda.tensor_cores(capability, cc.name(dev)))
-    tmem = capability == v"10.0" && cc.compiler_config(dev).params.sm in (cc.SMVersion("100a"), cc.SMVersion("100f"))
-    wgmma = capability == v"9.0" && cc.compiler_config(dev).params.sm == cc.SMVersion("90a")
-    return (warp, tmem, wgmma)
+    capability == v"10.0" && sm in (cc.SMVersion("100a"), cc.SMVersion("100f")) && return (warp, :tcgen05)
+    capability == v"9.0" && sm == cc.SMVersion("90a") && return (warp, :wgmma)
+    return (warp, nothing)
 end
+
+# The instruction each expectation requires in the device code.
+function workgroup_mxu_expect(::Val{:tcgen05}, ptx)
+    @test count("tcgen05.alloc.cta_group::1.", ptx) == 1
+    @test occursin("tcgen05.mma.cta_group::1.kind::f16", ptx)
+    @test occursin("tcgen05.dealloc.cta_group::1.", ptx)
+end
+function workgroup_mxu_expect(::Val{:wgmma}, ptx)
+    @test occursin("wgmma.mma_async.sync.aligned.m64n", ptx)
+    @test !occursin("mma.sync.aligned.", ptx)
+end
+workgroup_mxu_expect(::Val{:dpas}, ptx) = @test occursin("OpSubgroupMatrixMultiplyAccumulateINTEL", ptx)
+function workgroup_mxu_expect(::Val{:warp}, ptx)
+    @test occursin("mma.sync.aligned.", ptx)
+    @test !occursin("tcgen05.alloc", ptx)
+end
+
+# The work-items in one unit: B200's whole workgroup, a Hopper warpgroup, or a sub-group.
+workgroup_mxu_unit(::Val{:tcgen05}, items, subgroup) = items
+workgroup_mxu_unit(::Val{:wgmma}, items, subgroup) = 128
+workgroup_mxu_unit(::Val, items, subgroup) = subgroup
+
+# The tile positions of every lane's registers for one side of an instruction.
+workgroup_mxu_positions(cfg, side) = [
+    layout.position(e) for layout in (KernelAbstractions.mxu_operand(cfg, side, Int32(lane)) for lane in 0:(mxu_width(cfg) - 1))
+        for e in 0:(sizeof(layout.registers) ÷ sizeof(layout.type) - 1)
+]
 
 # Establish the expected native instructions from the AMD device independently of KA's registration.
 function workgroup_mxu_amd_target(amd, backend)
@@ -258,28 +286,16 @@ function workgroup_mxu_check_mma(launch, expected; stackless = false)
     expected === nothing && return launch()
     ptx = workgroup_mxu_native(launch)
     stackless && expected in (:tcgen05, :wgmma, :warp) && @test !occursin(".local", ptx)
-    if expected === :tcgen05
-        @test count("tcgen05.alloc.cta_group::1.", ptx) == 1
-        @test occursin("tcgen05.mma.cta_group::1.kind::f16", ptx)
-        @test occursin("tcgen05.dealloc.cta_group::1.", ptx)
-    elseif expected === :wgmma
-        @test occursin("wgmma.mma_async.sync.aligned.m64n", ptx)
-        @test !occursin("mma.sync.aligned.", ptx)
-    elseif expected === :dpas
-        @test occursin("OpSubgroupMatrixMultiplyAccumulateINTEL", ptx)
-    else
-        @test occursin("mma.sync.aligned.", ptx)
-        @test !occursin("tcgen05.alloc", ptx)
-    end
+    workgroup_mxu_expect(Val(expected), ptx)
     return nothing
 end
 
 function workgroup_mxu_tests(backend, AT)
     b = backend()
     cuda = Base.get_extension(KernelAbstractions, :CUDACoreExt)
-    cuda_mma, sm100, sm90 = workgroup_mxu_cuda_target(cuda, b)
     # The whole-workgroup instruction, for FP16 tiles whose shape and group size it accepts.
-    whole = sm100 ? :tcgen05 : sm90 ? :wgmma : nothing
+    cuda_mma, whole = workgroup_mxu_cuda_target(cuda, b)
+    sm100 = whole === :tcgen05
     intel = Base.get_extension(KernelAbstractions, :oneAPIExt)
     register = cuda_mma ? :warp : intel !== nothing && b isa intel.oneAPIBackend && !isempty(intel.shapes()) ? :dpas : nothing
     subgroup = KernelAbstractions.KI.supports_subgroups(b) ? KernelAbstractions.KI.sub_group_size(b) : 32
@@ -378,7 +394,7 @@ function workgroup_mxu_tests(backend, AT)
         end
     end
 
-    @testset "workgroup-local owners for $group" for group in ((8, 8), (8, 16), (16, 16))
+    @testset "workgroup-local owners for $group" for group in ((8, 8), (8, 16), (8, 20), (16, 16))
         items = prod(group)
         native = whole !== nothing && items >= 128
         owners = AT(fill((0, 0, 0), 3items))
@@ -396,9 +412,10 @@ function workgroup_mxu_tests(backend, AT)
         end
         synchronize(b)
         result = Array(owners)
-        width = !native ? subgroup : sm100 ? items : 128  # B200: one unit; H100: warpgroups
+        width = workgroup_mxu_unit(Val(native ? whole : nothing), items, subgroup)
         @test all(==((0, 0, 0)), view(result, 1:items)) # the first workgroup returned early
-        @test all(i -> result[i] == (width, (i - 1) % items ÷ width + 1, items ÷ width), (items + 1):3items)
+        # A padded group's last unit also holds padding work-items.
+        @test all(i -> result[i] == (width, (i - 1) % items ÷ width + 1, cld(items, width)), (items + 1):3items)
     end
 
     @testset "independent workspaces" begin
@@ -457,11 +474,11 @@ function workgroup_mxu_tests(backend, AT)
     end
 
     @testset "one update across the full K dimension" begin
-        # A native panel holds the declared K, so on B200 and H100 each tile declares a K that fits one.
+        # A native panel holds the declared K, so on B200 and Hopper each tile declares a K that fits one.
         cases = [(tile, (tile..., whole !== nothing ? k : depth(160)), (16, 16)) for (tile, k) in (((64, 64), 128), ((128, 128), 64))]
         if whole !== nothing
-            # Clip one input at a time so the other can still use the aligned copy. H100 splits 384 work-items unevenly.
-            for group in (sm100 ? ((16, 16), (16, 24)) : ((16, 16),)), dims in ((128, 256, 32), (127, 256, 32), (128, 255, 32))
+            # Clip one input at a time so the other can still use the aligned copy.
+            for group in ((16, 16), (16, 24)), dims in ((128, 256, 32), (127, 256, 32), (128, 255, 32))
                 push!(cases, ((128, 256), dims, group))
             end
         end
@@ -548,27 +565,18 @@ function workgroup_mxu_tests(backend, AT)
             ), shape in KernelAbstractions.mxu_shapes(b, TA, TC)
         M, N, K = shape
         cfg = KernelAbstractions.MXUConfig{M, N, K, TA, TC, subgroup, typeof(b)}()
-        a, b_, c = map((Val(:a), Val(:b), Val(:c))) do side
-            [
-                layout.position(e) for layout in (KernelAbstractions.mxu_operand(cfg, side, Int32(lane)) for lane in 0:(subgroup - 1))
-                    for e in 0:(sizeof(layout.registers) ÷ sizeof(layout.type) - 1)
-            ]
-        end
+        a, b_, c = map(side -> workgroup_mxu_positions(cfg, side), (Val(:a), Val(:b), Val(:c)))
         tile(rows, cols) = Set((i, j) for i in 0:(rows - 1), j in 0:(cols - 1))
         @test Set(a) == tile(M, K)
         @test Set(b_) == tile(K, N)
         # exactly one lane stores each element of C
         @test Set(c) == tile(M, N) && length(c) == M * N
     end
-    if sm90
-        @testset "wgmma C layout covers 64×$N over a warpgroup" for N in (8, 32, 256)
-            cfg = cuda.WGMMA{N, Float16, Float32}()
-            c = [
-                layout.position(e) for layout in (KernelAbstractions.mxu_operand(cfg, Val(:c), Int32(lane)) for lane in 0:127)
-                    for e in 0:(N ÷ 2 - 1)
-            ]
-            @test Set(c) == Set((i, j) for i in 0:63, j in 0:(N - 1)) && length(c) == 64N
-        end
+    # wgmma reads A and B from shared memory and keeps C in a warpgroup's registers. The host
+    # checks C's layout for every N without a Hopper GPU.
+    @testset "wgmma C layout covers 64×$N" for N in (cuda === nothing ? () : cuda.SM90_COLUMNS)
+        c = workgroup_mxu_positions(cuda.WGMMA{N, Float16, Float32}(), Val(:c))
+        @test Set(c) == Set((i, j) for i in 0:63, j in 0:(N - 1)) && length(c) == 64N
     end
 
     @testset "input and accumulator precisions" begin

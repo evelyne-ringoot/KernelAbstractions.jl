@@ -99,7 +99,7 @@ end
 struct SM100MMA{Depth} end
 const SM100Config{M, N, K, TA, TC, D} = MXUConfig{M, N, K, TA, TC, 32, SM100MMA{D}}
 const SM100Workspace{M, N, K, TA, TC} = KA.MXUWorkspace{<:SM100Config{M, N, K, TA, TC}}
-# SM90's wgmma reads the same shared A/B panels. Each warpgroup is a unit that keeps its
+# SM90's wgmma reads the same shared A/B panels. Each warpgroup is a unit that keeps a
 # 64×Columns piece of C in registers.
 struct SM90MMA{Depth, Columns} end
 const SM90Config{M, N, K, TA, TC, D, Columns} = MXUConfig{M, N, K, TA, TC, 32, SM90MMA{D, Columns}}
@@ -132,13 +132,15 @@ end
 
 # The columns N of wgmma's m64nNk16 shapes for FP16 → FP32.
 const SM90_COLUMNS = 8:8:256
-# KA gives each warpgroup of 128 work-items one 64×columns piece of the tile.
-# As on SM100, the panels hold the declared K, in K16 steps up to 128.
+# The launch pads the workgroup to whole warpgroups, and KA gives each at most one 64×columns
+# piece: the narrowest that divides N without leaving more pieces than warpgroups. As on SM100,
+# the FP16 panels hold the declared K, in K16 steps up to 128, in static shared memory.
 function sm90_mma(M, N, K, items)
-    bands, groups = M ÷ 64, items ÷ 128
-    iszero(K % 16) && K <= 128 && iszero(M % 64) && iszero(items % 128) && bands > 0 && iszero(groups % bands) || return nothing
-    columns, extra = divrem(N * bands, groups)
-    return iszero(extra) && columns in SM90_COLUMNS ? SM90MMA{K, columns} : nothing
+    iszero(K % 16) && K <= 128 && iszero(M % 64) && items >= 128 && (M + N) * K * 2 <= 48 * 1024 || return nothing
+    for columns in SM90_COLUMNS
+        iszero(N % columns) && M ÷ 64 * (N ÷ columns) <= cld(items, 128) && return SM90MMA{K, columns}
+    end
+    return nothing
 end
 function supports_wgmma()
     dev = CUDACore.device()
@@ -391,8 +393,8 @@ for columns in SM90_COLUMNS
     end
 end
 
-# Units are warpgroups: KA gives each its piece and origin, its lane, and C's transfers.
-@inline KA.mxu_width(work::SM90Workspace) = KA.mxu_width(warpgroup(work.cfg))
+# Units are warpgroups, so launches pad to them. KA gives each its piece, lane and C's transfers.
+@inline KA.mxu_width(cfg::SM90Config) = KA.mxu_width(warpgroup(cfg))
 @inline mxu_load_c(work::SM90Workspace, C, i, j) = mxu_load_c(warpgroup(work.cfg), C, i, j)
 @inline mxu_store!(work::SM90Workspace, C, i, j, c) = mxu_store!(warpgroup(work.cfg), C, i, j, c)
 

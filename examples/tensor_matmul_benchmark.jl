@@ -47,11 +47,13 @@ include("tensor_matmul_optimized.jl")
 # selects: one for the whole workgroup, register fragments, or none (software).
 function matmul_step(TA, TC, tile)
     width = KI.supports_subgroups(backend) ? KI.sub_group_size(backend) : 32
-    config = KernelAbstractions.MXUConfig{tile_shape(tile)..., 128, TA, TC, width}
+    # Ask about the step a whole-workgroup instruction would get: its panels must fit.
+    native = tile_shape(tile) == (128, 256) ? 64 : 128
+    config = KernelAbstractions.MXUConfig{tile_shape(tile)..., native, TA, TC, width}
     instruction = KernelAbstractions.mxu_instruction(backend, config, Val(prod(MXU_GROUPSIZE)), 1)
     isnothing(instruction) && return 4
     whole = !(instruction <: KernelAbstractions.MXUConfig)
-    return tile_shape(tile) == (128, 256) ? (whole ? 64 : 16) : (whole ? 128 : 32)
+    return whole ? native : tile_shape(tile) == (128, 256) ? 16 : 32
 end
 
 function shared_matmul!(C, A, B)
