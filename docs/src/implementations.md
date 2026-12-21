@@ -117,8 +117,8 @@ A backend can specialize `mxu_supports_software` for its scalar precision requir
 
 At launch, `mxu_workgroup_config` asks the backend once for `mxu_instruction` using the
 precision, shape and workgroup geometry. The default selects a register instruction from
-`mxu_shapes`. CUDA prefers `tcgen05` for eligible B200 launches and otherwise tries warp
-MMA. Returning `nothing` selects software when the precision supports it.
+`mxu_shapes`. CUDA prefers `tcgen05` for eligible B200 launches and `wgmma` for eligible
+Hopper (`sm_90a`) launches, and otherwise tries warp MMA. Returning `nothing` selects software when the precision supports it.
 
 An existing KA backend inherits software execution for supported scalar types.
 To add a native register instruction, supply three kinds of method. Device methods

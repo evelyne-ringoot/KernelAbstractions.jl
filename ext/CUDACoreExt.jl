@@ -99,10 +99,18 @@ end
 struct SM100MMA{Depth} end
 const SM100Config{M, N, K, TA, TC, D} = MXUConfig{M, N, K, TA, TC, 32, SM100MMA{D}}
 const SM100Workspace{M, N, K, TA, TC} = KA.MXUWorkspace{<:SM100Config{M, N, K, TA, TC}}
+# SM90's wgmma reads the same shared A/B panels. Each warpgroup is a unit that keeps its
+# 64×Columns piece of C in registers.
+struct SM90MMA{Depth, Columns} end
+const SM90Config{M, N, K, TA, TC, D, Columns} = MXUConfig{M, N, K, TA, TC, 32, SM90MMA{D, Columns}}
+const SM90Workspace{M, N, K, TA, TC} = KA.MXUWorkspace{<:SM90Config{M, N, K, TA, TC}}
+const PanelWorkspace = Union{SM100Workspace, SM90Workspace}
 @inline KA.mxu_width(::SM100Workspace) = KI.get_local_size().x
 @inline KA.mxu_index(::SM100Workspace) = 1
 @inline KA.mxu_count(::SM100Workspace) = 1
+# The rows, columns and K depth of one unit's operation.
 @inline geometry(::SM100Config{M, N, K, TA, TC, D}) where {M, N, K, TA, TC, D} = (M, N, D)
+@inline geometry(::SM90Config{M, N, K, TA, TC, D, Columns}) where {M, N, K, TA, TC, D, Columns} = (64, Columns, D)
 @inline shared_address(array) = UInt(pointer(array)) % UInt32
 # Side-effecting PTX that orders memory, with UInt32 register operands.
 macro ptx(asm, args...)
@@ -122,10 +130,27 @@ function supports_tcgen05()
         CUDACore.compiler_config(dev).params.sm in (CUDACore.SMVersion("100a"), CUDACore.SMVersion("100f"))
 end
 
+# The columns N of wgmma's m64nNk16 shapes for FP16 → FP32.
+const SM90_COLUMNS = 8:8:256
+# KA gives each warpgroup of 128 work-items one 64×columns piece of the tile.
+# As on SM100, the panels hold the declared K, in K16 steps up to 128.
+function sm90_mma(M, N, K, items)
+    bands, groups = M ÷ 64, items ÷ 128
+    iszero(K % 16) && K <= 128 && iszero(M % 64) && iszero(items % 128) && bands > 0 && iszero(groups % bands) || return nothing
+    columns, extra = divrem(N * bands, groups)
+    return iszero(extra) && columns in SM90_COLUMNS ? SM90MMA{K, columns} : nothing
+end
+function supports_wgmma()
+    dev = CUDACore.device()
+    return CUDACore.capability(dev) == v"9.0" && CUDACore.compiler_config(dev).params.sm == CUDACore.SMVersion("90a")
+end
+
 # The validated precision, FP16 → FP32.
 function KA.mxu_instruction(b::CUDABackend, tile::Type{<:MXUConfig{M, N, K, Float16, Float32}}, ::Val{T}, declarations::Integer) where {M, N, K, T}
     depth = declarations == 1 && T >= 128 && supports_tcgen05() ? sm100_depth(M, N, K, T) : nothing
-    return isnothing(depth) ? KA.mxu_register_instruction(b, tile) : SM100MMA{depth}
+    isnothing(depth) || return SM100MMA{depth}
+    native = declarations == 1 && supports_wgmma() ? sm90_mma(M, N, K, T) : nothing
+    return isnothing(native) ? KA.mxu_register_instruction(b, tile) : native
 end
 # One work-item issues the K16 multiplies for the entire workgroup's accumulator.
 @inline function issue_mma!(::SM100Config{M, N, K, Float16, Float32, D}, base, a, b) where {M, N, K, D}
@@ -153,27 +178,38 @@ Base.size(::SM100Panel{Rows, Cols}) where {Rows, Cols} = (Rows, Cols)
     vector, word = divrem(i - 1, 16 ÷ sizeof(eltype(panel)))
     return word + 1, j, vector + 1
 end
+# The 16-byte vectors from the first element to element (i, j), with i at the start of a vector.
+@inline function offset(panel::SM100Panel{Rows, Cols}, i, j) where {Rows, Cols}
+    _, col, vector = panel_index(panel, i, j)
+    return UInt64((vector - 1) * Cols + col - 1)
+end
 Base.@propagate_inbounds Base.getindex(panel::SM100Panel, i::Int, j::Int) = panel.data[panel_index(panel, i, j)...]
 Base.@propagate_inbounds function Base.setindex!(panel::SM100Panel, value, i::Int, j::Int)
     panel.data[panel_index(panel, i, j)...] = value
     return panel
 end
-@inline function SM100Panel{Rows, Cols, Threads}(backing, ::Type{T}, leading, outer) where {Rows, Cols, Threads, T}
+@inline function SM100Panel{Rows, Cols, Threads}(backing, ::Type{T}, leading, outer, version) where {Rows, Cols, Threads, T}
     width = 16 ÷ sizeof(T)
     ptr = reinterpret(Core.LLVMPtr{T, AS.Shared}, pointer(backing))
     data = CuDeviceArray{T, 3, AS.Shared}(ptr, (width, Cols, Rows ÷ width))
-    descriptor = UInt64(shared_address(backing) >> 4) | (UInt64(leading) << 16) | (UInt64(outer) << 32) | (UInt64(1) << 46)
+    descriptor = UInt64(shared_address(backing) >> 4) | (UInt64(leading) << 16) | (UInt64(outer) << 32) | (UInt64(version) << 46)
     return SM100Panel{Rows, Cols, Threads, T}(data, descriptor)
+end
+# Both instructions read an MN-major A and a K-major B of 16-byte vectors, without swizzling.
+# The descriptor version, bit 46, is 1 on SM100 and 0 on SM90.
+@inline function panels(cfg::MXUConfig{M, N, K, TA}, ::Val{threads}, version) where {M, N, K, TA, threads}
+    _, _, depth = geometry(cfg)
+    a = SM100Panel{M, depth, threads}(KI.localmemory(UInt128, Val(M * depth * sizeof(TA) ÷ 16)), TA, 8, depth, version)
+    b = SM100Panel{depth, N, threads}(KI.localmemory(UInt128, Val(N * depth * sizeof(TA) ÷ 16)), TA, N, 8, version)
+    return a, b
 end
 
 # @mxumem declares the workgroup's aligned A/B panels and completion state in shared memory.
 # The first warp reserves C in TMEM. At exit KA invalidates the barrier and releases those columns.
-@inline function KA.mxu_storage(cfg::SM100Config{M, N, K, TA}, ::Val{threads}) where {M, N, K, TA, threads}
-    _, _, depth = geometry(cfg)
+@inline function KA.mxu_storage(cfg::SM100Config{M, N}, threads::Val) where {M, N}
     control = KI.localmemory(UInt32, Val((2,)))  # TMEM base and barrier phase
     barrier = KI.localmemory(UInt64, Val((1,)))
-    a = SM100Panel{M, depth, threads}(KI.localmemory(UInt128, Val(M * depth * sizeof(TA) ÷ 16)), TA, 8, depth)
-    b = SM100Panel{depth, N, threads}(KI.localmemory(UInt128, Val(N * depth * sizeof(TA) ÷ 16)), TA, N, 8)
+    a, b = panels(cfg, threads, 1)
     thread = KI.get_local_id().x
     if thread <= 32
         @ptx("tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [\$0], \$1;
@@ -273,7 +309,7 @@ end
 
 # This whole-workgroup owner performs each phase of KA's common output loop.
 # Every work-item loads the same operand pair and observes each panel barrier.
-@inline KA.mxu_operation(work::SM100Workspace) = (work, geometry(work.cfg))
+@inline KA.mxu_operation(work::PanelWorkspace) = (work, geometry(work.cfg))
 @inline mxu_load_c(work::SM100Workspace, C, i, j) = mxu_load_c(work, C, i, j, KA.mxu_initial(work, Val(:c)))
 # The barrier phase comes from the area, which tracks every multiply since entry.
 @inline function mxu_load_c(work::SM100Workspace{M, N, K, TA, TC}, C, i, j, old::NamedTuple) where {M, N, K, TA, TC}
@@ -289,17 +325,16 @@ end
     end
     return (; base, phase)
 end
-@inline mxu_operand(work::SM100Workspace, ::Val{:a}) = work.storage.a
-@inline mxu_operand(work::SM100Workspace, ::Val{:b}) = work.storage.b
+@inline mxu_operand(work::PanelWorkspace, ::Val{:a}) = work.storage.a
+@inline mxu_operand(work::PanelWorkspace, ::Val{:b}) = work.storage.b
 # The areas are the two panels and the reserved TMEM columns.
 @inline KA.mxu_initial(work::SM100Workspace, side::Union{Val{:a}, Val{:b}}) = mxu_operand(work, side)
 @inline KA.mxu_initial(work::SM100Workspace, ::Val{:c}) = (; base = @inbounds(work.storage.control[1]), phase = @inbounds(work.storage.control[2]))
-@inline KA.mxu_wait(::SM100Workspace) = (CG.pipeline_commit(); CG.pipeline_wait_prior(Val(0)); nothing)
+@inline KA.mxu_wait(::PanelWorkspace) = (CG.pipeline_commit(); CG.pipeline_wait_prior(Val(0)); nothing)
+# Every work-item's copies are complete and visible to the asynchronous proxy that reads the panels.
+@inline panels_ready(work) = (KA.mxu_wait(work); @ptx("fence.proxy.async.shared::cta;"); KI.barrier())
 @inline function mxu_muladd(work::SM100Workspace, a::SM100Panel, b::SM100Panel, c::NamedTuple)
-    CG.pipeline_commit()
-    CG.pipeline_wait_prior(Val(0))
-    @ptx("fence.proxy.async.shared::cta;")
-    KI.barrier()
+    panels_ready(work)
     if KI.get_local_id().x == 1
         barrier = pointer(work.storage.barrier)
         @ptx("tcgen05.fence::after_thread_sync;")
@@ -325,6 +360,67 @@ end
     end
     @ptx("tcgen05.fence::before_thread_sync;")
     return nothing
+end
+
+## SM90 wgmma warpgroup operations
+
+# One warpgroup's native instruction: a K16 step of m64nNk16 from shared-memory descriptors.
+const WGMMA{N, TA, TC} = MXUConfig{64, N, 16, TA, TC, 128, CUDABackend}
+@inline warpgroup(::SM90Config{M, N, K, TA, TC, D, Columns}) where {M, N, K, TA, TC, D, Columns} = WGMMA{Columns, TA, TC}()
+# Each warp holds mma.sync's 16-row C layout, repeated over the N columns.
+@inline mxu_operand(::WGMMA{N, TA, TC}, ::Val{:c}, lane) where {N, TA, TC} =
+    MXURegisterLayout(TC, NTuple{N ÷ 2, TC}, e -> warp_c_position(lane % 32, e, 16, TC) .+ (16(lane ÷ 32), 0))
+
+# Each shape takes C as wgmma reads it, one Float32 per "f" register, like mma.sync's FP32 C.
+# The fence and the wait pass C through, so LLVM keeps every other access to C outside them.
+# C's elements are listed: inference resolves a splat of at most 32 elements, and N = 256 has 128.
+for columns in SM90_COLUMNS
+    H = columns ÷ 2
+    C, registers = :(NTuple{$H, Float32}), join(("\$$i" for i in 0:(H - 1)), ",")
+    outputs, tied, values = join(fill("=f", H), ","), join(0:(H - 1), ","), [:(c[$i]) for i in 1:H]
+    @eval begin
+        @inline wgmma_fence(c::$C) = @asmcall("wgmma.fence.sync.aligned;", $"$outputs,$tied,~{memory}", true, $C, $C, $(values...))
+        # MN-major A, K-major B, D = A * B + D
+        @inline mxu_muladd(::WGMMA{$columns, Float16, Float32}, a, b, c::$C) = @asmcall(
+            $"{ .reg .pred p; setp.eq.u32 p, 0, 0; wgmma.mma_async.sync.aligned.m64n$(columns)k16.f32.f16.f16 {$registers}, \$$H, \$$(H + 1), p, 1, 1, 1, 0; }",
+            $"$outputs,l,l,$tied,~{memory}", true, $C, Tuple{UInt64, UInt64, Vararg{Float32, $H}}, a, b, $(values...)
+        )
+        @inline wgmma_wait(c::$C) = @asmcall(
+            "wgmma.commit_group.sync.aligned; wgmma.wait_group.sync.aligned 0;", $"$outputs,$tied,~{memory}", true, $C, $C, $(values...)
+        )
+    end
+end
+
+# Units are warpgroups: KA gives each its piece and origin, its lane, and C's transfers.
+@inline KA.mxu_width(work::SM90Workspace) = KA.mxu_width(warpgroup(work.cfg))
+@inline mxu_load_c(work::SM90Workspace, C, i, j) = mxu_load_c(warpgroup(work.cfg), C, i, j)
+@inline mxu_store!(work::SM90Workspace, C, i, j, c) = mxu_store!(warpgroup(work.cfg), C, i, j, c)
+
+# The units share the panels. Every work-item copies its part of the whole region, and a unit's
+# operand is the descriptor from its origin. A unit whose piece lies outside the region skips its
+# multiply, so the loads hold the barriers: after every unit's last read and after the copies.
+@inline function KA.mxu_storage(cfg::SM90Config, threads::Val)
+    a, b = panels(cfg, threads, 0)
+    return (; a, b)
+end
+@inline KA.mxu_initial(work::SM90Workspace, side::Union{Val{:a}, Val{:b}}) = mxu_operand(work, side).descriptor
+@inline function shared_operand(work, panel, X, i, j)
+    KI.barrier()
+    mxu_load_operand(panel, X, 1, 1)
+    panels_ready(work)
+    return panel.descriptor + offset(panel, i, j)
+end
+@inline KA.mxu_load_a(work::SM90Workspace, A, i, k) = shared_operand(work, mxu_operand(work, Val(:a)), A, i, k)
+@inline KA.mxu_load_b(work::SM90Workspace, B, k, j) = shared_operand(work, mxu_operand(work, Val(:b)), B, k, j)
+# Unrolled, so that no copy of C lies between the fence and the wait.
+@inline function mxu_muladd(work::SM90Workspace, a::UInt64, b::UInt64, c)
+    instruction, (_, _, depth) = warpgroup(work.cfg), geometry(work.cfg)
+    A, B = mxu_operand(work, Val(:a)), mxu_operand(work, Val(:b))
+    c = wgmma_fence(c)
+    KA.Extras.@unroll for k in 1:16:depth
+        c = mxu_muladd(instruction, a + offset(A, 1, k), b + offset(B, k, 1), c)
+    end
+    return wgmma_wait(c)
 end
 
 end

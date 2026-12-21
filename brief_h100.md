@@ -1,8 +1,9 @@
 # H100 validation and throughput
 
 Validate the workgroup MXU kernels on an NVIDIA H100 and measure dense FP16 × FP16 → FP32
-GEMM against cuBLAS. No H100 has run this code. On compute capability 9.0 the CUDA
-extension selects the 16×8×16 `mma.sync` warp fragment. `wgmma` is not implemented.
+GEMM against cuBLAS. On `sm_90a` the CUDA extension selects `wgmma` for eligible
+whole-workgroup launches and otherwise the 16×8×16 `mma.sync` warp fragment. The H100 NVL and SXM
+ran `mma.sync` at `05bf345`; only an H200 has run `wgmma`.
 [CUDA source](ext/CUDACoreExt.jl) · [Tensor kernel](examples/tensor_matmul_optimized.jl) · [MXU abstraction guidelines](MXU.md#reviewing-mxu-abstractions)
 
 1. **Environment.** Use the revision containing the MXU implementation. Schedule builds and

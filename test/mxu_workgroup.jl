@@ -227,13 +227,14 @@ end
 
 # CUDA's baseline sm_100 target uses warp MMA even on a physical B200.
 function workgroup_mxu_cuda_target(cuda, backend)
-    cuda !== nothing && backend isa cuda.CUDABackend || return (false, false)
+    cuda !== nothing && backend isa cuda.CUDABackend || return (false, false, false)
     cc = cuda.CUDACore
     dev = cc.device()
     capability = cc.capability(dev)
     warp = capability >= v"7.0" && (capability != v"7.5" || cuda.tensor_cores(capability, cc.name(dev)))
     tmem = capability == v"10.0" && cc.compiler_config(dev).params.sm in (cc.SMVersion("100a"), cc.SMVersion("100f"))
-    return (warp, tmem)
+    wgmma = capability == v"9.0" && cc.compiler_config(dev).params.sm == cc.SMVersion("90a")
+    return (warp, tmem, wgmma)
 end
 
 # Establish the expected native instructions from the AMD device independently of KA's registration.
@@ -256,11 +257,14 @@ workgroup_mxu_native(launch) = sprint(io -> (KernelAbstractions.@device_code_nat
 function workgroup_mxu_check_mma(launch, expected; stackless = false)
     expected === nothing && return launch()
     ptx = workgroup_mxu_native(launch)
-    stackless && expected in (:tcgen05, :warp) && @test !occursin(".local", ptx)
+    stackless && expected in (:tcgen05, :wgmma, :warp) && @test !occursin(".local", ptx)
     if expected === :tcgen05
         @test count("tcgen05.alloc.cta_group::1.", ptx) == 1
         @test occursin("tcgen05.mma.cta_group::1.kind::f16", ptx)
         @test occursin("tcgen05.dealloc.cta_group::1.", ptx)
+    elseif expected === :wgmma
+        @test occursin("wgmma.mma_async.sync.aligned.m64n", ptx)
+        @test !occursin("mma.sync.aligned.", ptx)
     elseif expected === :dpas
         @test occursin("OpSubgroupMatrixMultiplyAccumulateINTEL", ptx)
     else
@@ -273,7 +277,9 @@ end
 function workgroup_mxu_tests(backend, AT)
     b = backend()
     cuda = Base.get_extension(KernelAbstractions, :CUDACoreExt)
-    cuda_mma, sm100 = workgroup_mxu_cuda_target(cuda, b)
+    cuda_mma, sm100, sm90 = workgroup_mxu_cuda_target(cuda, b)
+    # The whole-workgroup instruction, for FP16 tiles whose shape and group size it accepts.
+    whole = sm100 ? :tcgen05 : sm90 ? :wgmma : nothing
     intel = Base.get_extension(KernelAbstractions, :oneAPIExt)
     register = cuda_mma ? :warp : intel !== nothing && b isa intel.oneAPIBackend && !isempty(intel.shapes()) ? :dpas : nothing
     subgroup = KernelAbstractions.KI.supports_subgroups(b) ? KernelAbstractions.KI.sub_group_size(b) : 32
@@ -296,7 +302,7 @@ function workgroup_mxu_tests(backend, AT)
         C, first = AT(copy(seed)), AT(fill(-77.0f0, size(seed)))
         # An optional native grouping changes the per-owner pieces, never the workgroup tile.
         factor = mask == 3 ? (1, 3) : mask == 5 ? (2, 4) : ()
-        workgroup_mxu_check_mma(mask == 0 && sm100 ? :tcgen05 : nothing) do
+        workgroup_mxu_check_mma(mask == 0 ? whole : nothing) do
             workgroup_mxu_tiles!(b, (16, 16))(C, first, A, B, Val(mask), Val(factor), Val(false), Val(depth(64)); ndrange = (16, 32))
         end
         synchronize(b)
@@ -374,11 +380,11 @@ function workgroup_mxu_tests(backend, AT)
 
     @testset "workgroup-local owners for $group" for group in ((8, 8), (8, 16), (16, 16))
         items = prod(group)
-        native = sm100 && items >= 128
+        native = whole !== nothing && items >= 128
         owners = AT(fill((0, 0, 0), 3items))
         kernel = workgroup_mxu_owners!(b, group)
         ndrange = (group[1], 3group[2])
-        if native
+        if native && sm100
             address = AT([typemax(UInt32)])
             ptx = workgroup_mxu_native(() -> kernel(owners, address, Val(depth(64)); ndrange))
             @test count("tcgen05.alloc.cta_group::1.", ptx) == 1
@@ -390,7 +396,7 @@ function workgroup_mxu_tests(backend, AT)
         end
         synchronize(b)
         result = Array(owners)
-        width = native ? items : subgroup
+        width = !native ? subgroup : sm100 ? items : 128  # B200: one unit; H100: warpgroups
         @test all(==((0, 0, 0)), view(result, 1:items)) # the first workgroup returned early
         @test all(i -> result[i] == (width, (i - 1) % items ÷ width + 1, items ÷ width), (items + 1):3items)
     end
@@ -451,11 +457,11 @@ function workgroup_mxu_tests(backend, AT)
     end
 
     @testset "one update across the full K dimension" begin
-        # A native panel holds the declared K, so on B200 each tile declares a K that fits one.
-        cases = [(tile, (tile..., sm100 ? k : depth(160)), (16, 16)) for (tile, k) in (((64, 64), 128), ((128, 128), 64))]
-        if sm100
-            # Clip one input at a time so the other can still use the aligned copy.
-            for group in ((16, 16), (16, 24)), dims in ((128, 256, 32), (127, 256, 32), (128, 255, 32))
+        # A native panel holds the declared K, so on B200 and H100 each tile declares a K that fits one.
+        cases = [(tile, (tile..., whole !== nothing ? k : depth(160)), (16, 16)) for (tile, k) in (((64, 64), 128), ((128, 128), 64))]
+        if whole !== nothing
+            # Clip one input at a time so the other can still use the aligned copy. H100 splits 384 work-items unevenly.
+            for group in (sm100 ? ((16, 16), (16, 24)) : ((16, 16),)), dims in ((128, 256, 32), (127, 256, 32), (128, 255, 32))
                 push!(cases, ((128, 256), dims, group))
             end
         end
@@ -472,7 +478,7 @@ function workgroup_mxu_tests(backend, AT)
             reference = initial + Float32.(left) * Float32.(right)
             reference[1, 1] = 1
             out, lhs, rhs = AT(initial), AT(left), AT(right)
-            workgroup_mxu_check_mma(sm100 ? :tcgen05 : register) do
+            workgroup_mxu_check_mma(whole === nothing ? register : whole) do
                 workgroup_mxu_simple!(b, group)(out, lhs, rhs, Val((tile..., k)); ndrange = group)
             end
             synchronize(b)
@@ -483,7 +489,7 @@ function workgroup_mxu_tests(backend, AT)
     @testset "declared step of $K for $TA → $TC" for (TA, TC) in ((Float16, Float32), (Int32, Int32)), K in (b isa POCLBackend ? (2, 3, 4) : (16, 24, 32))
         lhs, rhs, seed_ = TA.(rand(rng, -3:3, 61, 83)), TA.(rand(rng, -3:3, 83, 50)), TC.(rand(rng, -3:3, 61, 50))
         C = AT(seed_)
-        expected = TA !== Float16 ? nothing : sm100 && iszero(K % 16) ? :tcgen05 : register
+        expected = TA !== Float16 ? nothing : whole !== nothing && iszero(K % 16) ? whole : register
         workgroup_mxu_check_mma(expected; stackless = true) do
             workgroup_mxu_steps!(b, (16, 16))(C, AT(lhs), AT(rhs), Val(K); ndrange = (16, 16))
         end
@@ -511,7 +517,7 @@ function workgroup_mxu_tests(backend, AT)
         A, B = AT(ones(Float16, 16, 1)), AT(ones(Float16, 1, 16))
         for (bad, increment) in ((true, 1), (false, 3))
             status = AT([false])
-            workgroup_mxu_check_mma(sm100 && bad ? :tcgen05 : nothing) do
+            workgroup_mxu_check_mma(bad ? whole : nothing) do
                 workgroup_mxu_validate!(b, group)(C, A, B, status, Val(depth(64)); ndrange = group)
             end
             synchronize(b)
@@ -553,6 +559,16 @@ function workgroup_mxu_tests(backend, AT)
         @test Set(b_) == tile(K, N)
         # exactly one lane stores each element of C
         @test Set(c) == tile(M, N) && length(c) == M * N
+    end
+    if sm90
+        @testset "wgmma C layout covers 64×$N over a warpgroup" for N in (8, 32, 256)
+            cfg = cuda.WGMMA{N, Float16, Float32}()
+            c = [
+                layout.position(e) for layout in (KernelAbstractions.mxu_operand(cfg, Val(:c), Int32(lane)) for lane in 0:127)
+                    for e in 0:(N ÷ 2 - 1)
+            ]
+            @test Set(c) == Set((i, j) for i in 0:63, j in 0:(N - 1)) && length(c) == 64N
+        end
     end
 
     @testset "input and accumulator precisions" begin
@@ -628,7 +644,7 @@ function workgroup_mxu_tests(backend, AT)
         cv = view(C, 2:2:12, Base.IdentityUnitRange(3:7))
         @test (firstindex(av, 1), firstindex(bv, 1), firstindex(cv, 2)) == (2, 3, 3)
         for group in ((8, 8), (8, 16), (16, 16))
-            expected = sm100 && prod(group) >= 128 ? :tcgen05 : register
+            expected = whole !== nothing && prod(group) >= 128 ? whole : register
             workgroup_mxu_check_mma(expected) do
                 workgroup_mxu_simple!(b)(cv, av, bv, Val((64, 64, depth(64))); ndrange = group, workgroupsize = group)
             end

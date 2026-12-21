@@ -346,8 +346,11 @@ path a `16×16` workgroup has eight units of 32. On a B200 a kernel with one
 Float16-to-Float32 declaration of a 64×64 output and at least 128 work-items can use the
 native SM100 path, as can 128×128 with 256 work-items and 128×256 with 256 or 384.
 `K` has to be a multiple of 16 up to 128: A and B are then shared memory of that depth.
-A `16×8` or `16×16` group then acts as one unit. An `8×8` group or a kernel with
-several declarations uses warp register instructions.
+A `16×8` or `16×16` group then acts as one unit. On Hopper (`sm_90a`) the same kind of
+kernel can use `wgmma` when `M` is a multiple of 64 and the warpgroups, 128 work-items each,
+split the output into one 64×n piece per warpgroup, n a multiple of 8 up to 256. Each
+warpgroup is then a unit of 128. An `8×8` group or a kernel with several declarations uses warp register
+instructions.
 
 ### Workgroup participation
 

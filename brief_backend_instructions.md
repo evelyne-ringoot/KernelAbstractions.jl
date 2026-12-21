@@ -70,7 +70,8 @@ Every multiply instruction CUDA.jl lacks, with the lowest compute capability tha
 | `mma.sync` | FP8 E4M3, E5M2 → FP32 | 16×8×32 | sm_89 | datatype NA |
 | `mma.sync` | FP8 E4M3, E5M2 → FP16 or FP32 | 16×8×16, and FP16 at 16×8×32 | sm_89 by the PTX note and LLVM, not assembled | datatype NA |
 | `mma.sync` `kind::f8f6f4` | FP8, FP6, FP4 → FP16 or FP32 | 16×8×32 | sm_120a, sm_120f | datatype NA |
-| `wgmma.mma_async` | FP16 → FP16 or FP32, BF16 → FP32 | 64×N×16, N from 8 to 256 | sm_90a | add (as PTX text, LLVM has no function for it) |
+| `wgmma.mma_async` | FP16 → FP32, A and B from shared memory | 64×N×16, N from 8 to 256 | sm_90a | move (KA writes it as PTX text, LLVM has no function for it) |
+| `wgmma.mma_async` | FP16 → FP16, BF16 → FP32, A from registers | 64×N×16, N from 8 to 256 | sm_90a | add (as PTX text, LLVM has no function for it) |
 | `wgmma.mma_async` | TF32 → FP32 | 64×N×8, N from 8 to 256 | sm_90a | add (as PTX text, LLVM has no function for it) |
 | `wgmma.mma_async` | S8, U8 → S32, same or mixed sign, with `.satfinite` | 64×N×32, N of 8, 16, 24, 32, then steps of 16 | sm_90a | add (as PTX text, LLVM has no function for it) |
 | `wgmma.mma_async` | FP8 → FP16 or FP32 | 64×N×32, N from 8 to 256 | sm_90a | datatype NA |
@@ -103,7 +104,8 @@ Notes on the table (for the agent implementing this):
   1.10 to 1.13. Use `@typed_ccall`, as KA does for `tcgen05.ld` and `.st`.
 - **`wgmma.mma_async` and `tcgen05.mma` are more than a table row.** Several warps issue them
   together, B is read from shared memory, and they need their helper instructions. KA's adapter
-  has those of `tcgen05`: allocation, loads, stores, commit, fences and waits.
+  has those of `tcgen05`: allocation, loads, stores, commit, fences and waits. For `wgmma` it
+  has the fence, commit and wait.
 - **`tcgen05.mma` may not need PTX text.** LLVM 22 and later have `llvm.nvvm.tcgen05.mma.shared`
   and `.tensor`, with the kind, the group and the collector as constants. Nobody has compiled
   that call from Julia yet. Try it first.
