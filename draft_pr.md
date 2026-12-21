@@ -98,7 +98,7 @@ Shapes are M×N×K of one instruction. Devices that are not listed run in softwa
 | --- | --- | --- | --- | --- |
 | NVIDIA, compute capability 7.0 and later | `mma.sync`, per warp | FP16 → FP32 or FP16: four 8×8×4 (7.0), 16×8×8 (7.5), 16×8×16 (8.0). From 7.5 also 8-bit integers → Int32. From 8.0 also BF16 → FP32 and FP64 → FP64 | this PR, through LLVM's intrinsics | RTX PRO 6000: 196, H100 SXM: 244 |
 | NVIDIA B200 (SM100a/f) | `tcgen05.mma`, per workgroup | FP16 → FP32, output tiles of 64×64, 128×128 and 128×256 | this PR, as PTX text | B200: 289 |
-| NVIDIA Hopper (SM90a) | `wgmma.mma_async`, per 128-thread warpgroup | FP16 → FP32, 64×N×16 with N from 8 to 256 in steps of 8 | this PR, as PTX text | H200: 260 |
+| NVIDIA Hopper (SM90a) | `wgmma.mma_async`, per 128-thread warpgroup | FP16 → FP32, 64×N×16 with N from 8 to 256 in steps of 8 | this PR, as PTX text | H200: 300 |
 | Intel Max 1550 (Xe-HPC) | `dpas`, per 16-lane sub-group | FP16 → FP32, 8×16×16 | [oneAPI.jl#815](https://github.com/JuliaGPU/oneAPI.jl/pull/815), merged | Max 1550: 134 |
 | AMD Instinct MI200, MI300, MI350 | MFMA, per 64-lane wavefront | FP16 and BF16 → FP32 at 16×16×16, FP32 at 16×16×4 | [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284), merged | MI210, MI250, MI300X, MI350X: 137 each after the API change, and AMDGPU.jl's ROCm CI target |
 | AMD RDNA 3 | WMMA, per 32-lane wave | FP16 and BF16 → FP32 at 16×16×16 | AMDGPU.jl | not run |
@@ -106,8 +106,7 @@ Shapes are M×N×K of one instruction. Devices that are not listed run in softwa
 | CPU (PoCL) | software | – | – | 127 |
 
 The public kernel's assembly shows the instruction on every device that ran: `mma.sync` on RTX PRO
-and H100 NVL (`m16n8k16`, `sm_90a`, no `tcgen05`), `wgmma.mma_async` on H200 (`m64n32k16` and
-`m64n256k16`, no `mma.sync`), `tcgen05.mma` on B200, `dpas.8x8` on Max 1550 and `v_mfma_` for FP16, BF16 and FP32 on the AMD GPUs.
+and H100 NVL, `wgmma.mma_async` on H200, `tcgen05.mma` on B200, `dpas.8x8` on Max 1550 and `v_mfma_` for FP16, BF16 and FP32 on the AMD GPUs.
 [Hardware handoff](brief_hardware_agents.md)
 
 - **What the suite covers.** Seeded C, clipped edges, all eight placements of A, B and C in global
@@ -225,12 +224,12 @@ and 16 at 4096², H200 128 at 512² and 64 at 4096².
 | RTX PRO 6000 Server | Julia 1.13.3, CUDACore 6.6.0, driver 620.70.06, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_120a` | 0.4 | `er/tensorcores` after the API change, 2026-12-19, faster of two runs |
 | B200 | Julia 1.13.3, CUDACore 6.6.0, driver 620.70.06, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_100a` | 0.4 | `er/tensorcores` after the API change, 2026-12-19, faster of two runs |
 | H100 NVL | Julia 1.13.4, CUDACore 6.6.0 (CUDA.jl `main` at `bce7f65`), driver 620.70.10, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_90a` | 0.4 | `05bf345`, 2026-12-20, vendor and previous KA the fastest of three runs, tensor kernel the fastest launch of the sweep |
-| H200 | Julia 1.13.4, CUDACore 6.6.0 (CUDA.jl `main` at `bce7f65`), driver 620.70.10, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_90a` | 0.4 | `05bf345` with this `wgmma` code, 2026-12-20, vendor and previous KA the fastest of four runs, tensor kernel the fastest launch of the sweep |
+| H200 | Julia 1.13.4, CUDACore 6.6.0 (CUDA.jl `main` at `bce7f65`), driver 620.70.10, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_90a` | 0.4 | `05bf345` with `wgmma`, 2026-12-20, vendor and previous KA the fastest of four runs, tensor kernel the fastest launch of the sweep |
 | Max 1550, one stack | Julia 1.13.3, oneAPI.jl `main` at `7638c9a` with the [edit](#dependencies), oneMKL 2026.2.0, Intel compute runtime 25.18.33578 | 0.4 | `5cbaa45`, 2026-12-18, second of two runs |
 | MI210, MI250, MI300X, MI350X | Julia 1.13.4, AMDGPU.jl `main` at `96c2802`, ROCm 10.2.1, rocBLAS 5.8.0 | 0.4 | `9fa97d8`, 2026-12-18, each cell the faster of two runs, one run of the two KA columns on MI250 and MI300X |
 
 The Max 1550 and the four AMD GPUs ran this branch after the rebase onto `main` on 2026-12-18,
-before the API change. The NVIDIA GPUs ran it after the API change, and the H200 with `wgmma`.
+before the API change. The NVIDIA GPUs ran it after the API change.
 [Dependencies](#dependencies)
 
 ### AMD before and after the API change
@@ -290,10 +289,9 @@ per Xe-core times 64 Xe-cores and 1.6 GHz. One MI250 die is half the card.
   the faster of two runs each. Its generated code is not compared yet.
 - **RTX PRO 6000.** Needs a rerun of the suite: it passed 196 checks before the last view checks
   were added.
-- **This tree.** The Max 1550 and the four AMD GPUs have run the branch rebased
-  onto `main` and without #990, the H100s ran it at `05bf345` and the H200 ran `05bf345` with
-  this `wgmma` code. The RTX PRO and B200 results are from before the rebase. The docs build
-  has not run on it either.
+- **This tree.** The Max 1550, the four AMD GPUs and the Hopper GPUs have run the branch rebased
+  onto `main` and without #990. The RTX PRO and B200 results are from before the rebase. The
+  docs build has not run on it either.
 - **Reads without bounds checks (`56b4018`).** It changes the shared read path: Max 1550 and
   the NVIDIA GPUs need to re-run the suite and their timings. MI300X has not timed it.
   [Before and after](#amd-before-and-after-the-api-change)
@@ -407,14 +405,10 @@ The branch is on KernelInterface 0.4 and does not load with the released backend
 
 ## Future extensions
 
-- **Unaligned shared panels.** B200's `tcgen05` path and Hopper's `wgmma` path copy A and B into
-  shared panels with 16-byte `cp.async`, which needs 16-byte aligned columns. With 1031 FP16
-  rows a column is 2,062 bytes, so every tile falls back to one checked read and one 2-byte
-  shared store per element. On the H200 `wgmma` took 213.4 µs at 1031² against 108.0 µs
-  for `mma.sync`, which reads each warp's registers directly, and 72.4 µs at 1024². B200 uses
-  the same loader and was not measured at 1031². A faster path could read aligned 16-byte words
-  and shift them into place; padding the leading dimension to a multiple of 8 avoids the
-  fallback. [Panel loader](ext/CUDACoreExt.jl)
+- **Unaligned shared panels.** `tcgen05` and `wgmma` copy A and B into shared memory 16 bytes at
+  a time, which needs 16-byte aligned columns. Otherwise each element is copied alone: at 1031²
+  `wgmma` takes 213.4 µs on the H200 and `mma.sync` 108.0 µs. Aligned reads shifted into place
+  would avoid this. [Panel loader](ext/CUDACoreExt.jl)
 - **NVIDIA fragment loads and stores.** `ldmatrix`, `stmatrix` and `movmatrix` load, store and
   transpose an `mma.sync` fragment for a whole warp. LLVM has the intrinsics. Neither CUDA.jl
   nor this PR uses them.
