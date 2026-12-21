@@ -99,7 +99,7 @@ Shapes are M×N×K of one instruction. Devices that are not listed run in softwa
 | NVIDIA, compute capability 7.0 and later | `mma.sync`, per warp | FP16 → FP32 or FP16: four 8×8×4 (7.0), 16×8×8 (7.5), 16×8×16 (8.0). From 7.5 also 8-bit integers → Int32. From 8.0 also BF16 → FP32 and FP64 → FP64 | this PR, through LLVM's intrinsics | RTX PRO 6000: 196 |
 | NVIDIA B200 (SM100a/f) | `tcgen05.mma`, per workgroup | FP16 → FP32, output tiles of 64×64, 128×128 and 128×256 | this PR, as PTX text | B200: 289 |
 | Intel Max 1550 (Xe-HPC) | `dpas`, per 16-lane sub-group | FP16 → FP32, 8×16×16 | [oneAPI.jl#815](https://github.com/JuliaGPU/oneAPI.jl/pull/815), merged | Max 1550: 134 |
-| AMD Instinct MI200, MI300, MI350 | MFMA, per 64-lane wavefront | FP16 and BF16 → FP32 at 16×16×16, FP32 at 16×16×4 | [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284), merged | MI210, MI250, MI300X, MI350X: 138 each, and AMDGPU.jl's ROCm CI target |
+| AMD Instinct MI200, MI300, MI350 | MFMA, per 64-lane wavefront | FP16 and BF16 → FP32 at 16×16×16, FP32 at 16×16×4 | [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284), merged | MI210, MI250, MI300X, MI350X: 137 each after the API change, and AMDGPU.jl's ROCm CI target |
 | AMD RDNA 3 | WMMA, per 32-lane wave | FP16 and BF16 → FP32 at 16×16×16 | AMDGPU.jl | not run |
 | Apple GPUs | software | – | [Metal.jl#1233](https://github.com/JuliaGPU/Metal.jl/pull/1233), merged, has the operands for an adapter | not run |
 | CPU (PoCL) | software | – | – | 127 |
@@ -159,6 +159,10 @@ FP16 tensor peak.
   time at 4096² on MI210 and MI250, two fifths on MI300X and a fifth on MI350X. At 512² it is 1.2
   to 1.6 times as fast.
   [More AMD instructions](#future-extensions)
+- **AMD after the API change.** The API change made the tensor kernel about twice as slow on
+  AMD. With the reads without bounds checks restored (`56b4018`), MI210 and MI350X are faster than
+  before at 4096² and up to 36% slower at 512². The AMD rows above are from before the API change.
+  [Before and after](#amd-before-and-after-the-api-change)
 - **FP32 vendor GEMMs.** The vendor column is an FP32 GEMM on Max 1550 only. oneMKL reaches 97%
   of its FP32 peak at 4096². rocBLAS in FP32 selects FP32 MFMA kernels and takes 3,523.3 µs on
   MI210, 3,659.5 µs on MI250, 1,203.8 µs on MI300X and 1,190.5 µs on MI350X at 4096², about the
@@ -216,6 +220,40 @@ The Max 1550 and the four AMD GPUs ran this branch after the rebase onto `main` 
 before the API change. The NVIDIA GPUs ran it after the API change.
 [Dependencies](#dependencies)
 
+### AMD before and after the API change
+
+Tensor kernel in µs before the API change (`d387292`), after it (`05bf345`) and with the fix
+(`56b4018`), with the same AMDGPU.jl (`main` at `96c2802`) and packages, the faster of two runs
+of each. Before and after ran on the same node in the order old, new, new, old; the fix ran in a
+later job with both again, which matched these columns within 2%. 512² uses the defaults. 4096²
+uses the fastest launch parameters measured on that revision. After the API change these are
+`(8, 8)`, `(64, 64)`, `(4, 4)` on every GPU. With the fix they are the example's defaults, within
+1.5% of the fastest found.
+
+| GPU | 512² before | 512² after | 512² fixed | 4096² before | 4096² after | 4096² fixed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| MI210 | 66.4 | 125.3 | 82.5 | 3,648.8 | 8,190.4 | 3,624.2 |
+| MI250, one die | 63.6 | 121.7 | pending | 3,746.9 | 8,391.6 | pending |
+| MI300X | 39.4 | 78.5 | pending | 904.1 | 2,471.5 | pending |
+| MI350X | 32.3 | 69.1 | 43.7 | 864.0 | 2,318.7 | 789.8 |
+
+- **Cause: the K loop checked every read.** Before the API change, blocks inside A and B ran a
+  loop without checks: at 512² on MI210, 78 instructions around 4 MFMA. After it, the one loop
+  checked every element: 930 instructions around 8 MFMA with 40 conditional branches. The old
+  tree with only those reads turned off reproduces 73% to 103% of the slowdown on MI350X.
+- **Fix.** Every register layout again reads a step that lies inside A or B without checks,
+  after one check per load. Edge tiles and short steps keep the zero-filling reads. Registers
+  stay within 12 of `05bf345`, with no scratch memory. [Loads](src/mxu.jl)
+- **Remaining gap.** From 512² to 2048² the fix is 23% to 36% slower than before the API
+  change, and within 8% at 1031². Its loop holds both reads behind a branch per load: 877
+  instructions around 8 MFMA at 512² on MI350X.
+- **Step.** With the fix, `matmul_step`'s 16 is the fastest step at 4096² with the 128×256
+  tile. At 512², 128 or 256 is about 10% faster than its 32.
+- **Checks.** With the fix, the results are exact at 64², 512², 1031² and 67², and the suite
+  passes 137 of 137 on MI210 and MI350X, with `v_mfma_` for FP16, BF16 and FP32. At `05bf345`
+  the suite passed on all four GPUs and AMDGPU.jl's CI target passed with 4 broken. The suite
+  takes 8 to 15 minutes, where it took one to two before the API change.
+
 ### Peak rates
 
 Sources: [NVIDIA dense tensor peaks](https://docs.cloud.google.com/compute/docs/gpus#blackwell-architecture) ·
@@ -240,6 +278,9 @@ per Xe-core times 64 Xe-cores and 1.6 GHz. One MI250 die is half the card.
 - **This tree.** The Max 1550 and the four AMD GPUs have run the branch as it is now, rebased
   onto `main` and without #990. The NVIDIA results are from before the rebase. The docs build
   has not run on it either.
+- **Reads without bounds checks (`56b4018`).** MI250 and MI300X have not timed it. NVIDIA's
+  register layouts read the same way, so the RTX PRO 6000 rows predate it and H100 needs it.
+  [Before and after](#amd-before-and-after-the-api-change)
 - **KernelInterface 0.5.** NVIDIA has run only on 0.4.
 - **RDNA 3.** Compiled for gfx1100, never run.
 - **Upstream.** #990 is open, and the oneAPI.jl and AMDGPU.jl PRs are merged but not released.

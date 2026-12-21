@@ -39,8 +39,10 @@ julia .buildkite/develop_backend.jl https://github.com/JuliaGPU/AMDGPU.jl main
 
 This branch is on KernelInterface 0.4, and AMDGPU.jl's `main` has
 [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284). MI210, MI250, MI300X and MI350X ran this tree on
-2026-12-18 with AMDGPU.jl `main` at `96c2802`. The same four ran the KernelInterface 0.5
-integration that day. That integration, with its own setup, is now on the branch `er/tensorcores_intel_ki05`.
+2026-12-18 with AMDGPU.jl `main` at `96c2802`, before the API change. After it, at `05bf345`, the four pass the suite
+but the tensor kernel is about twice as slow. `56b4018` restores the reads without bounds checks; MI210 and MI350X
+have timed it, MI250 and MI300X not yet: [before and after](draft_pr.md#amd-before-and-after-the-api-change).
+The same four ran the KernelInterface 0.5 integration on 2026-12-18. That integration, with its own setup, is now on the branch `er/tensorcores_intel_ki05`.
 [Dependencies](draft_pr.md#dependencies)
 
 ## Verify the numerical result and the instruction
