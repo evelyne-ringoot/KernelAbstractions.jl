@@ -112,6 +112,21 @@ julia -e 'using Pkg; check=abspath(".buildkite/check_sources.jl"); Pkg.test("AMD
 julia examples/tensor_matmul_benchmark.jl 'using AMDGPU; AMDGPU.ROCBackend()' 4096
 ```
 
+## NVIDIA
+
+Follow the CUDA CI recipe and add cuBLAS. Precompile on a node with the NVIDIA driver, because
+CUDA.jl selects its toolkit then. Run the suite with `import CUDACore` and
+`workgroup_mxu_tests(CUDACore.CUDABackend, CUDACore.CuArray)`, then
+`julia examples/tensor_matmul_benchmark.jl dense`. On `sm_90a` the suite expects `wgmma` for
+whole-workgroup FP16 tiles; only an H200 has run it. [CI setup](.buildkite/pipeline.yml)
+
+## Open code reductions
+
+- **`warp_mma` without `@generated`.** It is generated only to splat its registers, whose counts
+  and types are known in the `@eval` loop that defines its one caller. A direct `ccall` there
+  saves about three lines. Keep it only if the PTX of a 64×64×64 update is identical for every
+  precision pair and the suite still passes. [CUDA source](ext/CUDACoreExt.jl)
+
 ## Report
 
 Record the revision and working changes, Julia, AMDGPU and ROCm versions, GPU model,

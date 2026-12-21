@@ -108,7 +108,7 @@ Shapes are M×N×K of one instruction. Devices that are not listed run in softwa
 The public kernel's assembly shows the instruction on every device that ran: `mma.sync` on RTX PRO
 and H100 NVL (`m16n8k16`, `sm_90a`, no `tcgen05`), `wgmma.mma_async` on H200 (`m64n32k16` and
 `m64n256k16`, no `mma.sync`), `tcgen05.mma` on B200, `dpas.8x8` on Max 1550 and `v_mfma_` for FP16, BF16 and FP32 on the AMD GPUs.
-[AMD handoff](brief_hardware_agents.md) · [H100 handoff](brief_h100.md)
+[Hardware handoff](brief_hardware_agents.md)
 
 - **What the suite covers.** Seeded C, clipped edges, all eight placements of A, B and C in global
   or shared memory, and aligned views inside NaN-filled parents.
@@ -160,25 +160,8 @@ FP16 tensor peak.
 
 - **Above the FP32 peak.** At 4096² the tensor kernel reaches 228 TFLOP/s on B200 and
   45.93 TFLOP/s on Max 1550, where the FP32 peaks are 75 and 26.2 TFLOP/s.
-- **H100 NVL.** The tensor column is the fastest launch of a sweep over `workgroupsize`, `tile`,
-  `factor` and `step` with the benchmark's seeded check: 115 launches at 4096² and 125 at 512²,
-  all exact. With the example's defaults the fastest of three benchmark runs took 46.6 µs at 512²
-  and 2,251.7 µs at 4096². 10% of the dense peak at 4096² needs 1,645 µs; the fastest launch
-  reaches 7.7%. The default 4096² kernel uses 255 registers and spills 32 bytes, the 64×64 kernel
-  110 registers and none. At 4096² a step of 32 or 64 took 3,671.7 or 4,899.0 µs, so the
-  benchmark's 16 stays. With the old API (`d387292`) on the same card, the defaults took 46.3 µs
-  at 512² and 3,785.9 µs at 4096², the faster of two runs in the order old, new, new, old.
-  The suite ran on an H100 SXM with the same software. These are `mma.sync` timings: this tree
-  uses `wgmma` on Hopper, which only the H200 has run.
-- **H200.** The tensor kernel uses `wgmma`. Each warpgroup of 128 work-items is a unit with a
-  64×N piece of the tile, and A and B are B200's shared panels with descriptor version 0. The
-  tensor column is the fastest launch of a sweep: 59 launches at 4096² and 50 at 512², all exact.
-  At 4096² the fastest is the example's default, and 512² is fastest with a `(64, 32)` tile.
-  Against `mma.sync` at `05bf345` on the same card, in the order old, new, new, old, the
-  defaults took 1,031.3 instead of 2,069.3 µs at 4096², 40.8 instead of 59.3 µs at 512², 72.4
-  instead of 109.7 µs at 1024² and 383.3 instead of 621.3 µs at 2048². At 1031² they took 213.4
-  instead of 108.0 µs. [Unaligned shared panels](#future-extensions)
-  The kernels use 142 registers, 255 at 4096², and do not spill. The suite ran on the H200.
+- **Hopper.** The H100 NVL row is `mma.sync` at `05bf345`. The H200 row is `wgmma`, which this
+  tree selects on Hopper; on the same H200 `mma.sync` takes twice as long at 4096².
 - **rocBLAS is faster.** With the same FP16 inputs, rocBLAS takes a third of the tensor kernel's
   time at 4096² on MI210 and MI250, two fifths on MI300X and a fifth on MI350X. At 512² it is 1.2
   to 1.6 times as fast.
@@ -424,10 +407,6 @@ The branch is on KernelInterface 0.4 and does not load with the released backend
 
 ## Future extensions
 
-- **Faster `wgmma`.** At 4096² the H200 reaches 13.5% of the dense peak and cuBLAS 52.7%. Each
-  K step waits for its panel copies and for its multiplies, the panels are single-buffered in
-  the 48 KiB of static shared memory and they are not swizzled. Double buffering needs dynamic
-  shared memory. No profile has been taken.
 - **Unaligned shared panels.** B200's `tcgen05` path and Hopper's `wgmma` path copy A and B into
   shared panels with 16-byte `cp.async`, which needs 16-byte aligned columns. With 1031 FP16
   rows a column is 2,062 bytes, so every tile falls back to one checked read and one 2-byte

@@ -132,7 +132,7 @@ Status:
   `local.jl` found the system driver in `/lib64`; all three checks pass, Float32 and Float64,
   with this repo's KernelAbstractions 0.10.9.
 - **`h100`: not used.** The jobs waited over a day behind about 80 others and were cancelled
-  on 2026-12-14. H100 runs happen on another cluster, following `brief_h100.md` in the repo.
+  on 2026-12-14. H100 and H200 runs happened on another cluster.
 
 Queue behaviour seen 2026-12-13: `pvc` and `skx-dev` jobs start within minutes; `h100` is full
 of 48 h jobs and a new job waits two to four days. One `pvc` device is one stack of a card

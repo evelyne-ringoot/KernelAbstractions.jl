@@ -1,8 +1,8 @@
-# Confirming timings after the API change (AMD, Intel, H100)
+# Confirming timings after the API change (AMD, Intel)
 
 `er/tensorcores` changes the MXU API. Check that on your device the suite passes and the tensor
 kernel is no slower than before. Write the results into [the PR draft](draft_pr.md#performance-results).
-Follow your device's brief for setup: [AMD and Intel](brief_hardware_agents.md) · [H100](brief_h100.md)
+Follow the [hardware brief](brief_hardware_agents.md) for setup.
 
 ## What changed
 - **API.** `a, b, c = @mxumem (TA, TC) (M, N, K)` declares three work areas: an `M×K` block of A,
@@ -31,5 +31,3 @@ Follow your device's brief for setup: [AMD and Intel](brief_hardware_agents.md) 
 - Every size where the new revision is over 3% slower, with its generated code. This matters
   most on AMD, because of the whole-block read change.
 - The fastest step per size. If it differs from `matmul_step`, give the change.
-- H100 has no earlier row: fill its pending row from the new revision, and report the old
-  revision's times next to it.
