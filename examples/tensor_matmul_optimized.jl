@@ -18,14 +18,30 @@ tile_factor(tile) = tile_shape(tile) == (128, 256) ? (4, 8) : (2, 2)
 @kernel function optimized_muladd!(C, @Const(A), @Const(B), ::Val{Step}, ::Val{Tile} = Val(64), ::Val{Factor} = Val(tile_factor(Tile))) where {Step, Tile, Factor}
     a, b, c = @mxumem (eltype(A), eltype(C)) (tile_shape(Tile)..., Step) factor = Factor
     @uniform begin
-        iszero(size(A, 2)) && return
+        # Testing the step count shows the compiler that the loop runs, so it keeps one copy of C.
+        steps = cld(size(A, 2), Step)
+        steps < 1 && return
         m, n = tile_shape(Tile)
         gr, gc = @index(Group, NTuple)
+        rows, cols = tile_axis(A, 1, gr, m), tile_axis(B, 2, gc, n)
         ct = view(C, tile_axis(C, 1, gr, m), tile_axis(C, 2, gc, n))
         mxu_load!(c, ct)
-        for k in 1:cld(size(A, 2), Step)
-            mxu_load!(a, view(A, tile_axis(A, 1, gr, m), tile_axis(A, 2, k, Step)))
-            mxu_load!(b, view(B, tile_axis(B, 1, k, Step), tile_axis(B, 2, gc, n)))
+        # A tile inside C reads its whole steps of A and B under `@inbounds`, without checks.
+        # Each step's loads follow the previous multiply, so the two overlap.
+        whole = length(rows) == m && length(cols) == n ? size(A, 2) ÷ Step : 0
+        if whole > 0
+            @inbounds mxu_load!(a, view(A, rows, tile_axis(A, 2, 1, Step)))
+            @inbounds mxu_load!(b, view(B, tile_axis(B, 1, 1, Step), cols))
+            for k in 2:whole
+                mxu_muladd!(c, a, b)
+                @inbounds mxu_load!(a, view(A, rows, tile_axis(A, 2, k, Step)))
+                @inbounds mxu_load!(b, view(B, tile_axis(B, 1, k, Step), cols))
+            end
+            mxu_muladd!(c, a, b)
+        end
+        for k in (whole + 1):steps
+            mxu_load!(a, view(A, rows, tile_axis(A, 2, k, Step)))
+            mxu_load!(b, view(B, tile_axis(B, 1, k, Step), cols))
             mxu_muladd!(c, a, b)
         end
         mxu_store!(ct, c)

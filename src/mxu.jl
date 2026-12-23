@@ -167,9 +167,7 @@ struct MXUColumn{I}
 end
 @inline (column::MXUColumn)(e) = (e, column.col)
 
-# The rows×cols block at (i, j) of X as this lane reads it without bounds checks, or nothing.
-@inline mxu_whole(layout, X, i, j, rows, cols) =
-    i + rows - 1 <= size(X, 1) && j + cols - 1 <= size(X, 2) ? mxu_whole(layout, X, i, mxu_dense(X)) : nothing
+# X, starting at row i, as this lane reads it without bounds checks, or nothing.
 @inline mxu_whole(layout, X, i, dense) = MXUWhole(X)
 # A vector load is declared 4-byte aligned, which the address, the column stride and the
 # register size must keep. Its 32-bit column product is one multiply on every device.

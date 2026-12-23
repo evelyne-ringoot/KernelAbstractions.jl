@@ -11,11 +11,11 @@ Follow the [hardware brief](brief_hardware_agents.md) for setup.
   `mxu_store!(C, c)` writes C back, and `mxu_synchronize(a, b)` allows overwriting a loaded
   region. The one-call `mxu_muladd!(work, C, A, B)` is removed. [Kernel guide](docs/src/kernels.md)
 - **Step.** `optimized_matmul!` takes a required `step`. The benchmark chooses it once per size
-  in `matmul_step`: on register instructions, 32 for the 64×64 tile and 16 for 128×256.
+  in `matmul_step`: on register instructions, 32 below 2048² and 16 from 2048².
   [Example](examples/tensor_matmul_optimized.jl) · [Benchmark](examples/tensor_matmul_benchmark.jl)
-- **Whole-block reads.** Only Intel's column layout reads whole blocks with vector loads. Every
-  other layout now uses bounds-checked reads, so the kernel compiles one K loop. This changes
-  AMD's generated code. [Loads](src/mxu.jl)
+- **Whole-block reads.** A step inside A or B is read after one bounds check per load, or none
+  under `@inbounds`, which the example uses for the tiles inside C. This changes the generated
+  code of every register layout. [Loads](src/mxu_workgroup.jl)
 
 ## Run
 1. **The MXU suite** and your CI target, as in your brief.

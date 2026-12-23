@@ -43,9 +43,11 @@ end
 
 include("tensor_matmul_optimized.jl")
 
-# The step this benchmark passes, chosen once per tile from the instruction the backend
-# selects: one for the whole workgroup, register fragments, or none (software).
-function matmul_step(TA, TC, tile)
+# The step this benchmark passes for an n×n product, chosen from the instruction the backend
+# selects: one for the whole workgroup, register fragments, or none (software). Register
+# fragments take the shorter step from 2048² up.
+function matmul_step(TA, TC, n)
+    tile = matmul_tile(n, n, n)
     width = KI.supports_subgroups(backend) ? KI.sub_group_size(backend) : 32
     # Ask about the step a whole-workgroup instruction would get: its panels must fit.
     native = tile_shape(tile) == (128, 256) ? 64 : 128
@@ -53,7 +55,7 @@ function matmul_step(TA, TC, tile)
     instruction = KernelAbstractions.mxu_instruction(backend, config, Val(prod(MXU_GROUPSIZE)), 1)
     isnothing(instruction) && return 4
     whole = !(instruction <: KernelAbstractions.MXUConfig)
-    return whole ? native : tile_shape(tile) == (128, 256) ? 16 : 32
+    return whole ? native : n >= 2048 ? 16 : 32
 end
 
 function shared_matmul!(C, A, B)
@@ -107,7 +109,7 @@ function dense_timings(n)
     expected = Float32.(a) * Float32.(b) .+ c
     result = similar(expected)
     A, B, C, seed = map(CUDACore.CuArray, (a, b, c, c))
-    step = matmul_step(Float16, Float32, matmul_tile(n, n, n))
+    step = matmul_step(Float16, Float32, n)
     methods = (
         resident = () -> optimized_matmul!(backend, C, A, B; step),
         scalar = () -> shared_matmul!(C, A, B),
@@ -173,7 +175,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
             row("performant_matmul.jl", gflops(shared_matmul!, TA, TC, n))
             row("`LinearAlgebra.mul!`", gflops(mul!, TA, TC, n))
             row("MXU, 64×64×8 workgroup tile ($mode)", mxu(()))
-            step = matmul_step(TA, TC, matmul_tile(n, n, n))
+            step = matmul_step(TA, TC, n)
             row("MXU, resident C", gflops((C, A, B) -> optimized_matmul!(backend, C, A, B; step), TA, TC, n))
             mode === :register || continue
             best, factor = maximum(f -> (mxu(f), f), ((1, 2), (2, 2), (2, 4), (4, 4)))
