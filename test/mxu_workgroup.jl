@@ -242,16 +242,16 @@ end
 function workgroup_mxu_expect(::Val{:tcgen05}, ptx)
     @test count("tcgen05.alloc.cta_group::1.", ptx) == 1
     @test occursin("tcgen05.mma.cta_group::1.kind::f16", ptx)
-    @test occursin("tcgen05.dealloc.cta_group::1.", ptx)
+    return @test occursin("tcgen05.dealloc.cta_group::1.", ptx)
 end
 function workgroup_mxu_expect(::Val{:wgmma}, ptx)
     @test occursin("wgmma.mma_async.sync.aligned.m64n", ptx)
-    @test !occursin("mma.sync.aligned.", ptx)
+    return @test !occursin("mma.sync.aligned.", ptx)
 end
 workgroup_mxu_expect(::Val{:dpas}, ptx) = @test occursin("OpSubgroupMatrixMultiplyAccumulateINTEL", ptx)
 function workgroup_mxu_expect(::Val{:warp}, ptx)
     @test occursin("mma.sync.aligned.", ptx)
-    @test !occursin("tcgen05.alloc", ptx)
+    return @test !occursin("tcgen05.alloc", ptx)
 end
 
 # The work-items in one unit: B200's whole workgroup, a Hopper warpgroup, or a sub-group.

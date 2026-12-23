@@ -12,6 +12,8 @@ tile_shape(shape::Tuple) = shape
 matmul_tile(m, n, k) = min(m, n, k) >= 4096 ? (128, 256) : (64, 64)
 tile_factor(tile) = tile_shape(tile) == (128, 256) ? (4, 8) : (2, 2)
 @inline tile_axis(X, d, g, w) = (firstindex(X, d) + (g - 1) * w):min(firstindex(X, d) + g * w - 1, lastindex(X, d))
+# A whole step has the constant length w, so the checks of its loads move out of the K loop.
+@inline step_axis(X, d, g, w) = range(firstindex(X, d) + (g - 1) * w; length = w)
 
 # The workgroup chooses one output rectangle and the matching rows of A and columns of B.
 # It puts C in once, then Step columns of A and rows of B at a time, and stores C back.
@@ -30,12 +32,12 @@ tile_factor(tile) = tile_shape(tile) == (128, 256) ? (4, 8) : (2, 2)
         # Each step's loads follow the previous multiply, so the two overlap.
         whole = length(rows) == m && length(cols) == n ? size(A, 2) ÷ Step : 0
         if whole > 0
-            @inbounds mxu_load!(a, view(A, rows, tile_axis(A, 2, 1, Step)))
-            @inbounds mxu_load!(b, view(B, tile_axis(B, 1, 1, Step), cols))
+            @inbounds mxu_load!(a, view(A, rows, step_axis(A, 2, 1, Step)))
+            @inbounds mxu_load!(b, view(B, step_axis(B, 1, 1, Step), cols))
             for k in 2:whole
                 mxu_muladd!(c, a, b)
-                @inbounds mxu_load!(a, view(A, rows, tile_axis(A, 2, k, Step)))
-                @inbounds mxu_load!(b, view(B, tile_axis(B, 1, k, Step), cols))
+                @inbounds mxu_load!(a, view(A, rows, step_axis(A, 2, k, Step)))
+                @inbounds mxu_load!(b, view(B, step_axis(B, 1, k, Step), cols))
             end
             mxu_muladd!(c, a, b)
         end

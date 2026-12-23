@@ -33,10 +33,15 @@ mxu_shapes(b::oneAPIBackend, ::Type{Float16}, ::Type{Float32}) = map(s -> (s[1],
 
 ## Compilation
 
-# A kernel launched with a workspace is compiled for the 16 lanes of `dpas`. The second
-# method resolves an ambiguity with KA's method for static workgroup sizes.
-width() = isempty(shapes()) ? (;) : (; sub_group_size = 16)
-KA.compiler_options(::KA.Kernel{oneAPIBackend}, ::KA.MXULaunch) = width()
-KA.compiler_options(::KA.Kernel{oneAPIBackend, <:KA.StaticSize, <:KA._Size}, ::KA.MXULaunch) = width()
+# A kernel launched with a workspace is compiled for the 16 lanes of `dpas`. A workgroup of up
+# to 512 work-items, the limit with 256 registers per thread, gets them, so that the areas spill
+# less. They need oneAPI.jl's `register_file` option, until its release from the branch
+# `er/register-file` of github.com/evelyne-ringoot/oneAPI.jl; without it, kernels keep 128.
+# The second method resolves an ambiguity with KA's method for static workgroup sizes.
+const large_registers = hasfield(oneAPI.oneAPICompilerParams, :register_file) ? (; register_file = :large) : (;)
+width(::KA.MXULaunch{T, W, C, Items}) where {T, W, C, Items} =
+    isempty(shapes()) ? (;) : (; sub_group_size = 16, (Items <= 512 ? large_registers : (;))...)
+KA.compiler_options(::KA.Kernel{oneAPIBackend}, launch::KA.MXULaunch) = width(launch)
+KA.compiler_options(::KA.Kernel{oneAPIBackend, <:KA.StaticSize, <:KA._Size}, launch::KA.MXULaunch) = width(launch)
 
 end

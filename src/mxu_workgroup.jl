@@ -164,33 +164,32 @@ end
 @inline mxu_limits(work, ::Val{:b}) = mxu_shape(work)[3], mxu_shape(work)[2]
 @inline mxu_limits(work, ::Val{:c}) = mxu_shape(work)[1], mxu_shape(work)[2]
 
-# A whole step of A or B lying inside the region is read without bounds checks: one check per
-# load instead of one per element, none when the caller has checked. Clipped tiles, short steps
-# and software keep zero-filling reads.
-@inline mxu_whole_input(op, side, X, i, j, checked) = nothing
-@inline mxu_whole_input(op::MXUConfig, side, X, i, j, checked) = mxu_whole_input(op, mxu_native(op), side, X, i, j, checked)
-@inline mxu_whole_input(op, ::SoftMXU, ::Val, X, i, j, checked) = nothing
-@inline function mxu_whole_input(op, native, side::Val{S}, X, i, j, checked) where {S}
-    M, N, K = mxu_shape(op)
-    all(iszero, mxu_shape(op) .% mxu_shape(native)) || return nothing
-    rows, cols = S === :a ? (M, K) : (K, N)
-    inside = size(X, S === :a ? 2 : 1) == K && i + rows - 1 <= size(X, 1) && j + cols - 1 <= size(X, 2)
-    checked && !inside && return nothing
-    return mxu_whole(mxu_operand(native, side), X, i, mxu_dense(X))
+# A region of A or B that fills the declared block is read without a bounds check per element,
+# decided once per load: with vector loads where the layout and dense memory allow, otherwise
+# through MXUWhole. Inside `@inbounds` the caller vouches for its size. Clipped tiles, short
+# steps and software keep zero-filling reads.
+@inline mxu_whole_input(work, ::Val{:c}, X) = nothing
+@inline mxu_whole_input(work, side, X) = mxu_whole_input(work, first(mxu_operation(work)), side, X)
+@inline mxu_whole_input(work, op, side, X) = nothing
+@inline mxu_whole_input(work, op::MXUConfig, side, X) = mxu_whole_input(work, op, mxu_native(op), side, X)
+@inline mxu_whole_input(work, op, ::SoftMXU, ::Val, X) = nothing
+@inline function mxu_whole_input(work, op, native, side::Val{S}, X) where {S}
+    # Every piece lies inside the block and every instruction inside its piece.
+    all(iszero, mxu_shape(work) .% mxu_shape(op)) && all(iszero, mxu_shape(op) .% mxu_shape(native)) || return nothing
+    return mxu_whole(mxu_operand(native, side), X, mxu_shape(native)[S === :a ? 1 : 3], mxu_dense(X))
 end
+# A unit without a piece reads the last one, so that its reads stay inside the region. Neither
+# `mxu_muladd!` nor `mxu_store!` uses it.
+@inline mxu_inside(work, op, i, j) = min(i, mxu_shape(work)[1] - mxu_shape(op)[1] + 1), min(j, mxu_shape(work)[2] - mxu_shape(op)[2] + 1)
 
 @inline mxu_load_input(op, ::Val{:c}, C, i, j) = mxu_load_c(op, C, i, j)
+@inline mxu_load_input(op, ::Val{:a}, A, i, j) = mxu_load_a(op, A, i, j)
+@inline mxu_load_input(op, ::Val{:b}, B, i, j) = mxu_load_b(op, B, i, j)
 # A reload sees the area's current value. A backend whose value carries state, such as B200's
 # barrier phase, keeps it from there.
-@inline mxu_reload(op, side, X, i, j, old, checked) = mxu_load_input(op, side, X, i, j, checked)
-@inline mxu_reload(op, ::Val{:c}, C, i, j, old, checked) = mxu_load_c(op, C, i, j, old)
+@inline mxu_reload(op, side, X, i, j, old) = mxu_load_input(op, side, X, i, j)
+@inline mxu_reload(op, ::Val{:c}, C, i, j, old) = mxu_load_c(op, C, i, j, old)
 @inline mxu_load_c(op, C, i, j, old) = mxu_load_c(op, C, i, j)
-@inline mxu_load_input(op, side::Val{:a}, A, i, j, checked = true) = mxu_load_input(mxu_load_a, op, side, A, i, j, checked)
-@inline mxu_load_input(op, side::Val{:b}, B, i, j, checked = true) = mxu_load_input(mxu_load_b, op, side, B, i, j, checked)
-@inline function mxu_load_input(load::F, op, side, X, i, j, checked) where {F}
-    whole = mxu_whole_input(op, side, X, i, j, checked)
-    return whole === nothing ? load(op, X, i, j) : load(op, whole, i, j)
-end
 
 # An area starts empty: zeros in registers. A backend whose areas are memory names them here.
 struct MXUEmpty{T} <: AbstractMatrix{T} end
@@ -230,13 +229,19 @@ without bounds checks. Before overwriting `X`, call [`mxu_synchronize`](@ref).
 Base.@propagate_inbounds function mxu_load!(area::MXUArea{S}, X::AbstractMatrix) where {S}
     work, side = area.work, Val(S)
     all(size(X) .<= mxu_limits(work, side)) || mxu_dimension_error(work)
-    # The caller's `@inbounds` does not reach into the closure, so it is passed on as a value.
+    # The caller's `@inbounds` vouches for the size; otherwise it is checked here.
     checked = @boundscheck(true) === true
-    mxu_resident_fragments(work) do op, slot, i, j, _
-        @inbounds area.values[slot] = mxu_reload(op, side, X, mxu_origin(side, i, j)..., area.values[slot], checked)
+    whole = checked && size(X) != mxu_limits(work, side) ? nothing : mxu_whole_input(work, side, X)
+    whole === nothing ? mxu_load_pieces!(area, side, X, false) : mxu_load_pieces!(area, side, whole, true)
+    mxu_dims!(area, size(X))
+    return nothing
+end
+@inline function mxu_load_pieces!(area, side, X, whole)
+    mxu_resident_fragments(area.work) do op, slot, i, j, _
+        origin = whole ? mxu_inside(area.work, op, i, j) : (i, j)
+        @inbounds area.values[slot] = mxu_reload(op, side, X, mxu_origin(side, origin...)..., area.values[slot])
         return nothing
     end
-    mxu_dims!(area, size(X))
     return nothing
 end
 

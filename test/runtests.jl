@@ -2029,6 +2029,14 @@ end
     @test KernelAbstractions.mxu_shape(piece(plan((5, 3, 2)))) == (4, 3, 2)
     @test KernelAbstractions.mxu_shape(piece(plan((16, 16, 16), (2, 3)))) == (8, 12, 16)
     @test KernelAbstractions.mxu_shape(piece(plan((16, 16, 16), (typemax(Int), 1)))) == (16, 4, 16)
+    # A region that fills a block of whole instructions is read without checks, and a unit
+    # without a piece reads the last one.
+    whole(shape, X) = KernelAbstractions.mxu_whole_input(KernelAbstractions.MXUWorkspace(plan(shape), nothing, Val(8)), Val(:a), X)
+    A = Float16.(reshape(1:32, 8, 4))
+    @test whole((8, 4, 4), A) isa KernelAbstractions.MXUWhole
+    @test KernelAbstractions.mxu_load_a(TestRegisterMXU(), whole((8, 4, 4), A), 5, 1) === KernelAbstractions.mxu_load_a(TestRegisterMXU(), A, 5, 1)
+    @test isnothing(whole((5, 4, 4), A))
+    @test KernelAbstractions.mxu_inside(KernelAbstractions.MXUWorkspace(plan((8, 4, 4)), nothing, Val(8)), piece(plan((8, 4, 4))), 9, 1) == (5, 1)
     @test_throws ArgumentError plan((16, 16, 16), (0, 2))
     @test_throws ArgumentError plan((16, 16, 16), (1, 2, 3))
 end

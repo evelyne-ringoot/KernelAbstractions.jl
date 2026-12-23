@@ -9,8 +9,16 @@
 # multiplies `n×n` matrices on the backend that the expression gives (by default `CPU()`),
 # for `Float32` and every pair of element types that the device has MXU instructions for.
 #
+# Note for agents comparing timings: on the Max 1550, a kernel's time depends on which kernels
+# ran before it in the same process, not on where its arrays lie. At 4096² with 128 registers,
+# workgroup (16, 16), tile (128, 128) and factor (4, 2) at step 32 took 4.7 ms first or after the
+# same tile at step 16, and 3.4 ms after the default tile at step 32 or the same tile at step 64
+# (2026-12-23). Compare only timings with the same history,
+# for example each configuration in a fresh process or after the same preceding kernels. There
+# is no confirmed reason.
+#
 # The seeded FP16 → FP32 comparison requires CUDACore and cuBLAS in the active environment.
-# Both tested GPUs use the optimized example's defaults. Optional arguments select matrix sizes.
+# The PR draft lists the launch parameters of each tested GPU. Optional arguments select matrix sizes.
 #
 #     julia --project=/path/to/cuda-env examples/tensor_matmul_benchmark.jl dense
 #     julia --project=/path/to/cuda-env examples/tensor_matmul_benchmark.jl dense 512 4096

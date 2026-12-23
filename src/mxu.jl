@@ -133,8 +133,8 @@ mxu_words(::Type{T}, R::Type{Tuple{W, Vararg{W, N}}}) where {T, W, N} =
     return mxu_word(R, words)
 end
 
-# A load whose whole step lies inside A or B reads it without a bounds check per element:
-# with vector loads where the layout and dense memory allow, otherwise through MXUWhole.
+# A load whose region of A or B fills the declared block reads it without a bounds check per
+# element: with vector loads where the layout and dense memory allow, otherwise through MXUWhole.
 
 # X, where the caller has checked a block of reads.
 struct MXUWhole{T, X <: AbstractMatrix{T}} <: AbstractMatrix{T}
@@ -167,12 +167,13 @@ struct MXUColumn{I}
 end
 @inline (column::MXUColumn)(e) = (e, column.col)
 
-# X, starting at row i, as this lane reads it without bounds checks, or nothing.
-@inline mxu_whole(layout, X, i, dense) = MXUWhole(X)
-# A vector load is declared 4-byte aligned, which the address, the column stride and the
-# register size must keep. Its 32-bit column product is one multiply on every device.
-@inline function mxu_whole(layout::MXURegisterLayout{T, R, <:MXUColumn}, X, i, D::MXUDense{T}) where {T, R}
-    aligned = iszero((UInt(D.first) + sizeof(T) * (i - 1) | D.stride | sizeof(R)) & 3)
+# X as this lane reads it without bounds checks, or nothing. Its reads start at multiples of
+# `rows` rows.
+@inline mxu_whole(layout, X, rows, dense) = MXUWhole(X)
+# A vector load is declared 4-byte aligned, which the address, the column stride, the register
+# size and the rows between reads must keep. Its 32-bit column product is one multiply on every device.
+@inline function mxu_whole(layout::MXURegisterLayout{T, R, <:MXUColumn}, X, rows, D::MXUDense{T}) where {T, R}
+    aligned = iszero((UInt(D.first) | sizeof(T) * rows | D.stride | sizeof(R)) & 3)
     aligned & (max(D.stride, size(X, 2)) <= typemax(Int32)) || return nothing
     return MXUDense(D.first + layout.position.col * D.stride, D.stride, D.size)
 end
