@@ -143,9 +143,9 @@ A layout depends only on `cfg` and `lane`, so the shared suite checks on the hos
 cover every shape of `mxu_shapes`. KA numbers lanes by local index. Define `mxu_lane(cfg)` to
 read the lane from the hardware instead.
 
-For a native instruction, each load of A or B chooses its reads once. When the region holds
-the declared K and every instruction tile lies inside it, the load reads without bounds
-checks. Clipped tiles, short regions and the software path keep the zero-filling reads. A register that holds consecutive rows of one
+For a native instruction, each load of A or B chooses its reads once. When the region has the
+declared size and the declared shape splits into whole pieces and instructions, the load reads
+without bounds checks; under `@inbounds` the caller vouches for the size. Clipped tiles, short regions and the software path keep the zero-filling reads. A register that holds consecutive rows of one
 column can give `MXUColumn(col)` as its position. Once `mxu_dense(X)` returns an `MXUDense`
 for the backend's device matrix, KA loads such a register with one vector load from 4-byte
 aligned operands. Intel XMX uses this for both operands.

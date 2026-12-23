@@ -1,6 +1,6 @@
 # Workgroup matrix multiply-accumulate
 
-Draft proposal to integrate tensorcores/matrix-multiply-units, so-called MXUs into KA. Summary: abstract the idea that a matmul is happening within a workgroup through a number of warps in sync of a user-selected number of tiles. Padding of tiles and threads is integrated. All matmul-like units, including the CPU AMX and similar, can fit into that structure, provided the hardware-plugins exist (CPU AMX still needs one), demonstrated through integration of several generations of NVIDIA architecture. Library source grows 11.3% by line count. The fastest precompile took 0.50 s longer than `main`. Five existing kernels generated identical optimized device LLVM.
+Draft proposal to integrate tensorcores/matrix-multiply-units, so-called MXUs into KA. Summary: abstract the idea that a matmul is happening within a workgroup through a number of warps in sync of a user-selected number of tiles. Padding of tiles and threads is integrated. All matmul-like units, including the CPU AMX and similar, can fit into that structure, provided the hardware-plugins exist (CPU AMX still needs one), demonstrated through integration of several generations of NVIDIA architecture. Library source grows 11.6% by line count. The fastest precompile took 0.56 s longer than `main`. Five existing kernels generated identical optimized device LLVM.
 
 This is a first proposal draft tested on RTX PRO 6000 Blackwell Server Edition, B200, H100 NVL and SXM, H200, Intel Max 1550 and AMD MI210, MI250, MI300X and MI350X (RTX 4060 testing is pending), but the performance is still underwhelming so work in progress. The API is still under review and construction. The existing hardware integrations can be extended with more instructions: see the [instruction coverage](#instruction-coverage-of-the-backend-packages) and the [AMDGPU.jl branch](https://github.com/evelyne-ringoot/AMDGPU.jl/tree/er/mfma-cdna-extensions) that wraps 32 MFMA instructions. Discussion, comments, ideas, contributions welcome. A lot of the performance relies on writing the kernel in a parametric way, where parameters (tiles) are then optimized by hardware: users can write generic code, and then without hardware-specific knowledge beyond what a tensorcore is, run a parameter search.
 
@@ -63,9 +63,9 @@ Three parties share the work.
 - **KA** runs the inner K loop and covers the declared tile with the backend's instructions.
   For A `(m,k)` and B `(k,n)` it checks that C is `(m,n)` and `m≤M, n≤N, k≤K` before writing.
   Short inputs read as zero, only valid C is stored, and an empty K contributes nothing. It
-  builds the native registers from the adapter's layouts. A step inside A or B is read after
-  one bounds check, or none under `@inbounds`, and a register that is a column of dense device
-  memory is one vector load. The workgroup size must be known at construction or through
+  builds the native registers from the adapter's layouts. A region of A or B that fills the
+  declared block is read after one size check per load, or none under `@inbounds`, and a
+  register that is a column of dense device memory is one vector load. The workgroup size must be known at construction or through
   `workgroupsize=`, because the launch selects the device's workspace.
 - **A backend adapter** supplies shapes, lane layouts, register types and a multiply. B200 also
   supplies shared panels, tensor-memory transfers and their fences.
@@ -82,7 +82,8 @@ product, such as `(64,64,64)`. The backend covers it with its own instructions, 
   at least four warps. An 8×8 launch or several workspaces select the warp instructions.
 - **Max 1550.** A lane holds its column of A, B and C, and KA's 32-lane unit is two sub-groups
   that share A. The kernel requests the 16 lanes of `dpas` as a compiler option, which needs one
-  of two changes outside this branch. [Intel source](ext/oneAPIExt.jl) · [Dependencies](#dependencies)
+  of two changes outside this branch, and 256 registers per thread for workgroups of up to 512
+  work-items where oneAPI.jl offers them. [Intel source](ext/oneAPIExt.jl) · [Dependencies](#dependencies)
 - **AMD.** A lane holds four consecutive rows of one column of C, and one layout serves the
   rows of A and the columns of B. The adapter is a five-row table of instruction family, types,
   K and register type, shared by MFMA and RDNA 3's WMMA. [AMD source](ext/AMDGPUExt.jl)
@@ -99,8 +100,8 @@ Shapes are M×N×K of one instruction. Devices that are not listed run in softwa
 | NVIDIA, compute capability 7.0 and later | `mma.sync`, per warp | FP16 → FP32 or FP16: four 8×8×4 (7.0), 16×8×8 (7.5), 16×8×16 (8.0). From 7.5 also 8-bit integers → Int32. From 8.0 also BF16 → FP32 and FP64 → FP64 | this PR, through LLVM's intrinsics | RTX PRO 6000: 196, H100 SXM: 244 |
 | NVIDIA B200 (SM100a/f) | `tcgen05.mma`, per workgroup | FP16 → FP32, output tiles of 64×64, 128×128 and 128×256 | this PR, as PTX text | B200: 289 |
 | NVIDIA Hopper (SM90a) | `wgmma.mma_async`, per 128-thread warpgroup | FP16 → FP32, 64×N×16 with N from 8 to 256 in steps of 8 | this PR, as PTX text | H200: 300 |
-| Intel Max 1550 (Xe-HPC) | `dpas`, per 16-lane sub-group | FP16 → FP32, 8×16×16 | [oneAPI.jl#815](https://github.com/JuliaGPU/oneAPI.jl/pull/815), merged | Max 1550: 134 |
-| AMD Instinct MI200, MI300, MI350 | MFMA, per 64-lane wavefront | FP16 and BF16 → FP32 at 16×16×16, FP32 at 16×16×4 | [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284), merged | MI210, MI250, MI300X, MI350X: 137 each after the API change, and AMDGPU.jl's ROCm CI target |
+| Intel Max 1550 (Xe-HPC) | `dpas`, per 16-lane sub-group | FP16 → FP32, 8×16×16 | [oneAPI.jl#815](https://github.com/JuliaGPU/oneAPI.jl/pull/815), merged | Max 1550: 137 |
+| AMD Instinct MI200, MI300, MI350 | MFMA, per 64-lane wavefront | FP16 and BF16 → FP32 at 16×16×16, FP32 at 16×16×4 | [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284), merged | MI210, MI250, MI300X, MI350X: 137 each, and AMDGPU.jl's ROCm CI target |
 | AMD RDNA 3 | WMMA, per 32-lane wave | FP16 and BF16 → FP32 at 16×16×16 | AMDGPU.jl | not run |
 | Apple GPUs | software | – | [Metal.jl#1233](https://github.com/JuliaGPU/Metal.jl/pull/1233), merged, has the operands for an adapter | not run |
 | CPU (PoCL) | software | – | – | 127 |
@@ -112,17 +113,17 @@ and H100 NVL, `wgmma.mma_async` on H200, `tcgen05.mma` on B200, `dpas.8x8` on Ma
 - **What the suite covers.** Seeded C, clipped edges, all eight placements of A, B and C in global
   or shared memory, and aligned views inside NaN-filled parents.
 - **AMD software path.** The four MI devices passed 123 checks with it, on KernelInterface 0.4.
-- **Package suite.** 2,959 CPU back-end checks pass on Julia 1.13.3, after the rebase onto `main`.
-  With #990 merged, 2,997 pass on Julia 1.13.4 and the docs build passed on Julia 1.13.3.
-- **Exact results.** On Max 1550, 115 combinations of workgroup, tile and factor matched the
-  CPU at 4096². On B200, per-element counters confirmed one read and one write of C across 16
-  user-selected panels, and no access for an empty K. PoCL's software selection matched the
-  scalar reference on 676 type pairs.
+- **Package suite.** 2,960 CPU back-end checks pass on Julia 1.13.3, and Runic finds nothing
+  to format. On `er/tensorcores_intel_ki05` with #990 merged, 2,997 passed on Julia 1.13.4 and the
+  docs build passed on Julia 1.13.3.
+- **Exact results.** On Max 1550, 1,650 combinations of workgroup, tile, factor and step matched
+  the CPU at 512², 1024², 1031², 2048² and 4096². On B200, per-element counters confirmed one read
+  and one write of C across 16 user-selected panels, and no access for an empty K. PoCL's software
+  selection matched the scalar reference on 676 type pairs.
 - **Offline compilation.** 30 CUDA warp-instruction cases assembled for SM80 and SM120, and six
   PTX cases were verified for SM70 and SM75. AMD emitted all eight expected instructions for
   gfx1100, gfx90a and gfx942 and passed 1,036 fragment-layout checks. The earlier Ada reproducer
   passed all 1,280 cases on RTX PRO with `ptxas` 13.5.37.
-  [Original compiler report](https://github.com/evelyne-ringoot/KernelAbstractions.jl/blob/6c53d05a0ab50d8a410f06a23dbfe2072fbeb0c8/draft_ptxas_issue.md)
 - **CI.** GitHub runs the CPU tests and the docs. Buildkite runs the shared suite through the
   backend packages, and a draft PR opts in with `[only tests]`.
   [GitHub CI](.github/workflows/ci.yml) · [Buildkite](.buildkite/pipeline.yml)
@@ -141,16 +142,16 @@ FP16 tensor peak.
 <tr><td>4096×4096</td><td align="right">431.4</td><td align="right">21,640.3</td><td align="right">1,235.4</td><td align="right">68.1</td><td align="right">5.3</td><td align="right">23.8</td></tr>
 <tr><td rowspan="2">B200</td><td rowspan="2" align="right">75</td><td rowspan="2" align="right">2,250</td><td>512×512</td><td align="right">18.7</td><td align="right">52.9</td><td align="right">24.2</td><td align="right">0.64</td><td align="right">6.8</td><td align="right">0.49</td></tr>
 <tr><td>4096×4096</td><td align="right">158.3</td><td align="right">19,643.4</td><td align="right">602.0</td><td align="right">38.6</td><td align="right">9.3</td><td align="right">10.1</td></tr>
-<tr><td rowspan="2">Max 1550, one stack</td><td rowspan="2" align="right">26.2</td><td rowspan="2" align="right">419.4</td><td>512×512</td><td align="right">58.4</td><td align="right">153.3</td><td align="right">120.7</td><td align="right">1.1</td><td align="right">6.7</td><td align="right">0.53</td></tr>
-<tr><td>4096×4096</td><td align="right">5,419.9</td><td align="right">72,725.7</td><td align="right">2,992.3</td><td align="right">6.0</td><td align="right">7.2</td><td align="right">11.0</td></tr>
-<tr><td rowspan="2">MI210</td><td rowspan="2" align="right">22.6</td><td rowspan="2" align="right">181.0</td><td>512×512</td><td align="right">40.1</td><td align="right">90.2</td><td align="right">65.6</td><td align="right">3.7</td><td align="right">13.2</td><td align="right">2.3</td></tr>
-<tr><td>4096×4096</td><td align="right">1,187.3</td><td align="right">37,934.1</td><td align="right">3,671.2</td><td align="right">64.0</td><td align="right">16.0</td><td align="right">20.7</td></tr>
-<tr><td rowspan="2">MI250, one die</td><td rowspan="2" align="right">22.6</td><td rowspan="2" align="right">181.0</td><td>512×512</td><td align="right">39.5</td><td align="right">96.8</td><td align="right">63.9</td><td align="right">3.8</td><td align="right">12.3</td><td align="right">2.3</td></tr>
-<tr><td>4096×4096</td><td align="right">1,205.5</td><td align="right">39,261.2</td><td align="right">3,756.6</td><td align="right">63.0</td><td align="right">15.5</td><td align="right">20.2</td></tr>
-<tr><td rowspan="2">MI300X</td><td rowspan="2" align="right">163.4</td><td rowspan="2" align="right">1,307.4</td><td>512×512</td><td align="right">33.2</td><td align="right">37.6</td><td align="right">39.6</td><td align="right">0.62</td><td align="right">4.4</td><td align="right">0.52</td></tr>
-<tr><td>4096×4096</td><td align="right">353.8</td><td align="right">9,892.9</td><td align="right">900.3</td><td align="right">29.7</td><td align="right">8.5</td><td align="right">11.7</td></tr>
-<tr><td rowspan="2">MI350X</td><td rowspan="2" align="right">144.2</td><td rowspan="2" align="right">2,300</td><td>512×512</td><td align="right">24.4</td><td align="right">34.5</td><td align="right">32.5</td><td align="right">0.48</td><td align="right">5.4</td><td align="right">0.36</td></tr>
-<tr><td>4096×4096</td><td align="right">183.9</td><td align="right">9,745.7</td><td align="right">890.2</td><td align="right">32.5</td><td align="right">9.8</td><td align="right">6.7</td></tr>
+<tr><td rowspan="2">Max 1550, one stack</td><td rowspan="2" align="right">26.2</td><td rowspan="2" align="right">419.4</td><td>512×512</td><td align="right">58.7</td><td align="right">148.8</td><td align="right">85.9</td><td align="right">1.1</td><td align="right">6.9</td><td align="right">0.75</td></tr>
+<tr><td>4096×4096</td><td align="right">5,384.2</td><td align="right">72,637.1</td><td align="right">2,267.6</td><td align="right">6.1</td><td align="right">7.2</td><td align="right">14.5</td></tr>
+<tr><td rowspan="2">MI210</td><td rowspan="2" align="right">22.6</td><td rowspan="2" align="right">181.0</td><td>512×512</td><td align="right">40.1</td><td align="right">90.2</td><td align="right">76.5</td><td align="right">3.7</td><td align="right">13.2</td><td align="right">1.9</td></tr>
+<tr><td>4096×4096</td><td align="right">1,187.3</td><td align="right">37,934.1</td><td align="right">2,814.5</td><td align="right">64.0</td><td align="right">16.0</td><td align="right">27.0</td></tr>
+<tr><td rowspan="2">MI250, one die</td><td rowspan="2" align="right">22.6</td><td rowspan="2" align="right">181.0</td><td>512×512</td><td align="right">39.5</td><td align="right">96.8</td><td align="right">73.7</td><td align="right">3.8</td><td align="right">12.3</td><td align="right">2.0</td></tr>
+<tr><td>4096×4096</td><td align="right">1,205.5</td><td align="right">39,261.2</td><td align="right">2,836.9</td><td align="right">63.0</td><td align="right">15.5</td><td align="right">26.8</td></tr>
+<tr><td rowspan="2">MI300X</td><td rowspan="2" align="right">163.4</td><td rowspan="2" align="right">1,307.4</td><td>512×512</td><td align="right">33.2</td><td align="right">37.6</td><td align="right">47.9</td><td align="right">0.62</td><td align="right">4.4</td><td align="right">0.43</td></tr>
+<tr><td>4096×4096</td><td align="right">353.8</td><td align="right">9,892.9</td><td align="right">801.5</td><td align="right">29.7</td><td align="right">8.5</td><td align="right">13.1</td></tr>
+<tr><td rowspan="2">MI350X</td><td rowspan="2" align="right">144.2</td><td rowspan="2" align="right">2,300</td><td>512×512</td><td align="right">24.4</td><td align="right">34.5</td><td align="right">41.3</td><td align="right">0.48</td><td align="right">5.4</td><td align="right">0.28</td></tr>
+<tr><td>4096×4096</td><td align="right">183.9</td><td align="right">9,745.7</td><td align="right">700.1</td><td align="right">32.5</td><td align="right">9.8</td><td align="right">8.5</td></tr>
 <tr><td rowspan="2">H100 NVL</td><td rowspan="2" align="right">60</td><td rowspan="2" align="right">835.5</td><td>512×512</td><td align="right">24.3</td><td align="right">62.7</td><td align="right">35.5</td><td align="right">1.3</td><td align="right">7.1</td><td align="right">0.90</td></tr>
 <tr><td>4096×4096</td><td align="right">301.3</td><td align="right">24,227.2</td><td align="right">2,133.9</td><td align="right">54.6</td><td align="right">9.5</td><td align="right">7.7</td></tr>
 <tr><td rowspan="2">H200</td><td rowspan="2" align="right">67</td><td rowspan="2" align="right">989.5</td><td>512×512</td><td align="right">37.6</td><td align="right">57.0</td><td align="right">34.8</td><td align="right">0.72</td><td align="right">7.0</td><td align="right">0.78</td></tr>
@@ -158,27 +159,20 @@ FP16 tensor peak.
 </table>
 
 - **Above the FP32 peak.** At 4096² the tensor kernel reaches 228 TFLOP/s on B200 and
-  45.93 TFLOP/s on Max 1550, where the FP32 peaks are 75 and 26.2 TFLOP/s.
+  60.61 TFLOP/s on Max 1550, where the FP32 peaks are 75 and 26.2 TFLOP/s.
 - **Hopper.** The H100 NVL row is `mma.sync` at `05bf345`. The H200 row is `wgmma`, which this
   tree selects on Hopper; on the same H200 `mma.sync` takes twice as long at 4096².
-- **rocBLAS is faster.** With the same FP16 inputs, rocBLAS takes a third of the tensor kernel's
-  time at 4096² on MI210 and MI250, two fifths on MI300X and a fifth on MI350X. At 512² it is 1.2
-  to 1.6 times as fast.
+- **rocBLAS is faster.** With the same FP16 inputs, rocBLAS takes two fifths of the tensor
+  kernel's time at 4096² on MI210, MI250 and MI300X and a quarter on MI350X. At 512² it is 1.4 to
+  1.9 times as fast.
   [More AMD instructions](#future-extensions)
-- **AMD after the API change.** The API change made the tensor kernel 1.9 to 2.7 times as slow
-  on AMD. With the fix, the four GPUs are 11% to 24% faster than before at 4096² and 15% to 28%
-  slower at 512².
-  [Before and after](#amd-before-and-after-the-api-change)
 - **FP32 vendor GEMMs.** The vendor column is an FP32 GEMM on Max 1550 only. oneMKL reaches 97%
   of its FP32 peak at 4096². rocBLAS in FP32 selects FP32 MFMA kernels and takes 3,523.3 µs on
-  MI210, 3,659.5 µs on MI250, 1,203.8 µs on MI300X and 1,190.5 µs on MI350X at 4096², about the
-  tensor kernel's time on the first two.
+  MI210, 3,659.5 µs on MI250, 1,203.8 µs on MI300X and 1,190.5 µs on MI350X at 4096², 1.3 to
+  1.7 times the tensor kernel's time.
 - **KernelInterface 0.5 at 512².** With #990, constructing a kernel whose workgroup size is a
   run-time value takes 8.4 µs instead of 0.9 µs, and the example constructs its kernel on every
-  call. Every row here is on 0.4. On 0.5 the tensor kernel took 5 to 14 µs longer at 512²: 79.5 µs
-  on MI210, 75.3 µs on MI250, 47.6 µs on MI300X, 37.8 µs on MI350X and 130.2 µs on Max 1550. At 4096² it was within
-  3%: 3,000.6 µs on Max 1550.
-
+  call. Every row here is on 0.4.
 ### Method
 
 - **Timing.** Fastest of 17 launches after five warmups, timed through GPU synchronization. Each
@@ -205,68 +199,29 @@ A factor counts native fragments: 16×8 outputs on NVIDIA, 8×32 on Max 1550 and
 
 | GPU | Matrix | `workgroupsize` | `tile` | `factor` |
 | --- | --- | --- | --- | --- |
-| every GPU but H100 NVL and H200 | 512² | `(16, 16)` | `(64, 64)` | `(2, 2)` |
-| RTX PRO 6000 Server, B200, H200 | 4096² | `(16, 16)` | `(128, 256)` | `(4, 8)` |
-| Max 1550 | 4096² | `(16, 16)` | `(128, 128)` | `(4, 2)` |
-| MI210, MI250, MI300X | 4096² | `(16, 16)` | `(128, 64)` | `(4, 2)` |
-| MI350X | 4096² | `(8, 8)` | `(64, 64)` | `(4, 4)` |
+| every GPU but H100 NVL, H200 and Max 1550 | 512² | `(16, 16)` | `(64, 64)` | `(2, 2)` |
+| RTX PRO 6000 Server, B200, H200, MI210, MI250, MI300X, MI350X | 4096² | `(16, 16)` | `(128, 256)` | `(4, 8)` |
+| Max 1550 | 512² | `(32, 16)` | `(64, 64)` | `(1, 1)` |
+| Max 1550 | 4096² | `(16, 16)` | `(128, 256)` | `(4, 4)` |
 | H100 NVL | 512² | `(8, 8)` | `(32, 32)` | `(2, 2)` |
 | H100 NVL | 4096² | `(8, 8)` | `(128, 64)` | `(4, 8)` |
 | H200 | 512² | `(16, 16)` | `(64, 32)` | `(2, 2)` |
 
 The first two rows are the example's tile and factor defaults. H100 NVL used `step = 64` at 512²
-and 16 at 4096², H200 128 at 512² and 64 at 4096².
+and 16 at 4096², H200 128 at 512² and 64 at 4096², and Max 1550 32 at both.
 
 **Software.**
 
 | GPU | Software | KernelInterface | KA revision |
 | --- | --- | --- | --- |
-| RTX PRO 6000 Server | Julia 1.13.3, CUDACore 6.6.0, driver 620.70.06, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_120a` | 0.4 | `er/tensorcores` after the API change, 2026-12-19, faster of two runs |
-| B200 | Julia 1.13.3, CUDACore 6.6.0, driver 620.70.06, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_100a` | 0.4 | `er/tensorcores` after the API change, 2026-12-19, faster of two runs |
+| RTX PRO 6000 Server | Julia 1.13.3, CUDACore 6.6.0, driver 620.70.06, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_120a` | 0.4 | `er/tensorcores`, 2026-12-19, faster of two runs |
+| B200 | Julia 1.13.3, CUDACore 6.6.0, driver 620.70.06, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_100a` | 0.4 | `er/tensorcores`, 2026-12-19, faster of two runs |
 | H100 NVL | Julia 1.13.4, CUDACore 6.6.0 (CUDA.jl `main` at `bce7f65`), driver 620.70.10, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_90a` | 0.4 | `05bf345`, 2026-12-20, vendor and previous KA the fastest of three runs, tensor kernel the fastest launch of the sweep |
 | H200 | Julia 1.13.4, CUDACore 6.6.0 (CUDA.jl `main` at `bce7f65`), driver 620.70.10, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_90a` | 0.4 | `05bf345` with `wgmma`, 2026-12-20, vendor and previous KA the fastest of four runs, tensor kernel the fastest launch of the sweep |
-| Max 1550, one stack | Julia 1.13.3, oneAPI.jl `main` at `7638c9a` with the [edit](#dependencies), oneMKL 2026.2.0, Intel compute runtime 25.18.33578 | 0.4 | `5cbaa45`, 2026-12-18, second of two runs |
-| MI210, MI250, MI300X, MI350X | Julia 1.13.4, AMDGPU.jl `main` at `96c2802`, ROCm 10.2.1, rocBLAS 5.8.0 | 0.4 | `9fa97d8`, 2026-12-18, each cell the faster of two runs, one run of the two KA columns on MI250 and MI300X |
+| Max 1550, one stack | Julia 1.13.3, oneAPI.jl `main` at `7638c9a` with the [edit and the register-file option](#dependencies), oneMKL 2026.2.0, Intel compute runtime 25.18.33578 | 0.4 | `er/tensorcores`, vendor and previous KA 2026-12-20, faster of two runs, tensor kernel 2026-12-23, the fastest launch of the sweep |
+| MI210, MI250, MI300X, MI350X | Julia 1.13.4, AMDGPU.jl `main` at `96c2802`, ROCm 10.2.1, rocBLAS 5.8.0 | 0.4 | vendor and previous KA `9fa97d8`, 2026-12-18, the faster of two runs, one run of previous KA on MI250 and MI300X; tensor kernel `5e15c12`, 2026-12-22, the faster of two runs |
 
-The Max 1550 and the four AMD GPUs ran this branch after the rebase onto `main` on 2026-12-18,
-before the API change. The NVIDIA GPUs ran it after the API change.
 [Dependencies](#dependencies)
-
-### AMD before and after the API change
-
-Tensor kernel in µs before the API change (`d387292`), after it (`05bf345`) and with the fix,
-with the same AMDGPU.jl (`main` at `96c2802`) and packages, the faster of two runs of each.
-Before and after ran on the same node in the order old, new, new, old; the fix ran in later
-jobs, which on MI250 and MI300X ran both again and matched these columns within 1% at 512².
-512² uses the default launch, with step 256 before the API change and 32 after. 4096² uses
-the fastest launch parameters measured on that revision. After the API change these are
-`(8, 8)`, `(64, 64)`, `(4, 4)` on every GPU. With the fix they are the example's defaults.
-
-| GPU | 512² before | 512² after | 512² fixed | 4096² before | 4096² after | 4096² fixed |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| MI210 | 66.4 | 125.3 | 76.5 | 3,648.8 | 8,190.4 | 2,814.5 |
-| MI250, one die | 63.6 | 121.7 | 73.7 | 3,746.9 | 8,391.6 | 2,836.9 |
-| MI300X | 39.4 | 78.5 | 47.9 | 904.1 | 2,471.5 | 801.5 |
-| MI350X | 32.3 | 69.1 | 41.3 | 864.0 | 2,318.7 | 700.1 |
-
-- **Cause: the K loop checked every read.** Before the API change, blocks inside A and B ran a
-  loop without checks: at 512² on MI210, 78 instructions around 4 MFMA. After it, the one loop
-  checked every element: 930 instructions around 8 MFMA with 40 conditional branches.
-- **Fix.** `mxu_load!` reads a step inside A or B without checks under `@inbounds`, and after
-  one check per load otherwise. The example loads the tiles inside C under `@inbounds`, each step
-  after the previous multiply. Edge tiles and short steps keep the zero-filling reads. The
-  128×256 tile uses 204 to 206 vector registers instead of 424 to 432, so two wavefronts share a
-  SIMD instead of one, with no scratch memory.
-  [Loads](src/mxu_workgroup.jl) · [Example](examples/tensor_matmul_optimized.jl)
-- **Remaining gap.** At 512² the fix is 15% to 28% slower than before the API change. Its loop
-  has 232 instructions around 8 MFMA on MI210, down from 1,097 with one check per load, and
-  ends by waiting for 16 of its 22 loads.
-- **Step.** `matmul_step` takes 16 from 2048², where it is 14% to 17% faster than 32 on MI210
-  and MI350X, and 32 below. At 512² and 4096² it is unchanged.
-- **Checks.** With the fix, the results are exact at 64², 67², 512², 1031² and 1040², and at
-  512² with step 48, which ends with a short step. The suite passes 137 of 137 on the four GPUs,
-  with `v_mfma_` for FP16, BF16 and FP32. It takes 9 to 13 minutes, where it took one to two
-  before the API change.
 
 ### Peak rates
 
@@ -293,26 +248,35 @@ per Xe-core times 64 Xe-cores and 1.6 GHz. One MI250 die is half the card.
 - **This tree.** The Max 1550, the four AMD GPUs and the Hopper GPUs have run the branch rebased
   onto `main` and without #990. The RTX PRO and B200 results are from before the rebase. The
   docs build has not run on it either.
-- **Reads without bounds checks.** They change the shared read path, the example and
-  `matmul_step`: Max 1550 and the NVIDIA GPUs need to re-run the suite and their timings.
-  [Before and after](#amd-before-and-after-the-api-change)
+- **NVIDIA and AMD re-runs.** NVIDIA has not run the reads without bounds checks, and the Max
+  1550's changes to them and to the example's K loop have run only on the Max 1550. The NVIDIA
+  and AMD GPUs will re-run the suite, and their timings with a full parameter sweep.
 - **`wgmma` on an H100.** Only the H200 has run it. The H100s ran `mma.sync`.
 - **KernelInterface 0.5.** NVIDIA has run only on 0.4.
+- **Max 1550 CI target.** It fails oneAPI.jl's own check that another sub-group width throws,
+  which the oneAPI.jl edit removes, and KA's private "in-place" test, which oneAPI.jl skips only
+  on the LTS driver while the system IGC is 2.11. Neither involves the MXU code.
+- **Rare wrong result on the Max 1550.** Twice, on two c552 nodes, one `dpas` result was lost from
+  an accumulator. It has not happened again in about 87,000 launches on c551 nodes and is set aside
+  for now.
 - **RDNA 3.** Compiled for gfx1100, never run.
-- **Upstream.** #990 is open, and the oneAPI.jl and AMDGPU.jl PRs are merged but not released.
+- **Upstream.** #990 is open, the oneAPI.jl and AMDGPU.jl PRs are merged but not released, and oneAPI.jl's
+  `main` needs KernelInterface 0.5.
   [Dependencies](#dependencies)
 
 ## Dependencies
 
-The branch is on KernelInterface 0.4 and does not load with the released backend packages. It needs:
+The branch is on KernelInterface 0.4 and does not load with the released backend packages. It stays
+on 0.4 and moves to 0.5 by a rebase once #990 merges. It needs:
 
 | Needs | State | Revision used |
 | --- | --- | --- |
 | `dpas`: [oneAPI.jl#815](https://github.com/JuliaGPU/oneAPI.jl/pull/815) | merged, not released | `main` at `7638c9a` |
 | MFMA: [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284) | merged, not released | `main` at `96c2802` |
 | 16-lane kernels on Max 1550: an edit of oneAPI.jl, or KernelInterface 0.5 | declined upstream, or open | both ran, see below |
+| 256 registers per thread on Max 1550, 128 without: a `register_file` option in oneAPI.jl | [branch `er/register-file`](https://github.com/evelyne-ringoot/oneAPI.jl/tree/er/register-file), PR not yet opened | the edit plus the option on `7638c9a` |
 
-- **Why Intel needs more.** `dpas` needs a kernel compiled for 16 lanes, which line 38 of the
+- **Why Intel needs more.** `dpas` needs a kernel compiled for 16 lanes, which line 40 of the
   [Intel source](ext/oneAPIExt.jl) requests. On KernelInterface 0.4, oneAPI.jl compiles every
   KernelInterface kernel for 32 lanes on Max 1550 and throws an `ArgumentError` for another width.
   Either change below lifts that.
@@ -331,14 +295,14 @@ The branch is on KernelInterface 0.4 and does not load with the released backend
 - **Or integrate KernelInterface 0.5:
   [KernelAbstractions.jl#990](https://github.com/JuliaGPU/KernelAbstractions.jl/pull/990)**, open at
   `8a32765`. A kernel then requests a width in `KI.sub_group_sizes(backend)`, and oneAPI.jl needs no
-  edit. Merge the PR into this branch and change three places:
+  edit for 16 lanes. Merge the PR into this branch and change three places:
 
   ```julia
   # src/backend_launch.jl: the PR's helper also takes the launch, at its definition and three calls
   with_kernel_options(compile, kernel, args...)            # in the PR, calls compiler_options(kernel)
   with_kernel_options(compile, kernel, launch, args...)    # becomes, calls compiler_options(kernel, launch)
 
-  # src/mxu_workgroup.jl, line 57, and the same expression in the suite, the core tests and the benchmark
+  # src/mxu_workgroup.jl, line 74, and the same expression in the suite and the benchmark
   width = KI.supports_subgroups(backend) ? KI.sub_group_size(backend) : 32
   width = first((KI.sub_group_sizes(backend)..., 32))      # becomes
 
@@ -347,38 +311,37 @@ The branch is on KernelInterface 0.4 and does not load with the released backend
   map(s -> (s[1], first(KI.sub_group_sizes(b)), s[3]), shapes())   # becomes
   ```
 
-  The fork's branch `er/tensorcores_intel_ki05` has this integration, which the Max 1550 and
-  the four AMD GPUs ran on 2026-12-18. Every backend then needs its `tb/ki-0.5` branch (CUDA.jl at `b4c8e14`), and
-  so do GPUArrays.jl and AcceleratedKernels.jl. Those branches lack the two merged PRs, so Intel and
-  AMD need `main` merged with `tb/ki-0.5` (oneAPI.jl at `4d7028c`, AMDGPU.jl at `187724b`). oneAPI.jl's
-  merge has one conflict, in `Project.toml`: keep `main`'s `[weakdeps]` and `[extensions]` and the
-  branch's `[sources]`. AMDGPU.jl's has none.
-- **Same performance.** On Max 1550 both routes generate the same code and match from 2048²:
-  2,992.3 µs with the edit and 3,000.6 µs on 0.5 at 4096². At 512² the edit is about 10 µs faster.
+  The fork's branch `er/tensorcores_intel_ki05` has this integration on an earlier revision, which
+  the Max 1550 and the four AMD GPUs ran on 2026-12-18. Every backend then needs its `tb/ki-0.5`
+  branch (CUDA.jl at `b4c8e14`), and so do GPUArrays.jl and AcceleratedKernels.jl. oneAPI.jl's
+  `main` is on KernelInterface 0.5 since `ea6c6e5` (#839). AMDGPU.jl's branch lacks #1284, so AMD
+  needs `main` merged with `tb/ki-0.5` (`187724b`), which merges without conflict.
+- **Same performance.** On Max 1550, on 2026-12-18, both routes generated the same code and
+  matched from 2048², within 0.3% at 4096². At 512² the edit was about 10 µs faster.
   [KernelInterface 0.5 at 512²](#performance-results)
 - **Releases.** `oneAPI = "2"` and `AMDGPU = "2"` in `Project.toml` need the first releases that
-  have these PRs.
+  have these PRs; oneAPI.jl's will be on KernelInterface 0.5.
 - **Buildkite.** `.buildkite/pipeline.yml` develops both backends from `main`, which has the two PRs.
+  oneAPI.jl's `main` needs KernelInterface 0.5, so its job cannot resolve on this branch.
 
 ## Impact on precompilation, library size and existing kernels
 
 | Metric | `main` | This branch | Change (%) |
 | --- | ---: | ---: | ---: |
-| Package precompilation | 23.78 s | 24.28 s | +2.10% |
-| Package import | 3.90 s | 3.72 s | −4.62% |
-| First ordinary kernel launch | 1.321 s | 1.308 s | −0.98% |
-| Library source lines | 10,805 | 12,026 | +11.30% |
-| Library source size | 408.8 KiB | 467.6 KiB | +14.38% |
-| Whole package tree, uncompressed | 0.919 MiB (940.6 KiB) | 1.137 MiB (1,164.5 KiB) | +23.80% |
-| KA precompile cache on CPU (`.ji` + `.so`) | 20.86 MiB | 21.61 MiB | +3.60% |
+| Package precompilation | 23.52 s | 24.08 s | +2.37% |
+| Package import | 3.62 s | 3.70 s | +2.10% |
+| First ordinary kernel launch | 0.680 s | 0.679 s | −0.19% |
+| Library source lines | 10,805 | 12,055 | +11.57% |
+| Library source size | 408.8 KiB | 470.2 KiB | +15.02% |
+| Whole package tree, uncompressed | 0.919 MiB (940.6 KiB) | 1.128 MiB (1,154.8 KiB) | +22.77% |
+| KA precompile cache on CPU (`.ji` + `.so`) | 20.44 MiB | 21.48 MiB | +5.06% |
 
-- **Base.** The source and tree rows compare with `main` at `1a27f98`. The timing and cache rows
-  were measured before the rebase, against `main` at `5f610a0`, and no file of this PR has changed since.
-- **Source.** Of 1,221 net new lines, 802 are in core and 419 in backend extensions: 328 CUDA,
+- **Base.** Every row compares `er/tensorcores` at `05bf345` with `main` at `1a27f98`.
+- **Source.** Of 1,250 net new lines, 829 are in core and 421 in backend extensions: 330 CUDA,
   57 AMD and 34 Intel. Counts include comments and blank lines in `src/`, `ext/` and
   `lib/KernelInterface/src/`. The whole tree adds tests, examples and docs.
-- **Timings.** Fastest of three fresh processes on one core of a Skylake node with Julia 1.13.3.
-  Import and first launch differ by less than their spread between runs.
+- **Timings.** Fastest of three fresh processes, interleaved, on one core of a Skylake node with
+  Julia 1.13.3, on 2026-12-20. Import and first launch differ by less than their spread between runs.
 - **Existing kernels.** Five ordinary PoCL kernels and their host launch path produced identical
   optimized LLVM. That comparison predates the Intel extension and the whole-block reads.
 
@@ -399,8 +362,8 @@ The branch is on KernelInterface 0.4 and does not load with the released backend
   indices. A kernel that also uses a group reduction or scan rejects it: supply a multiple of 32.
 - **Max 1550 operand reads.** Vector loads need dense FP16 operands with 4-byte aligned columns
   and K panels in multiples of 16. An odd row count, a strided view or a clipped edge tile uses
-  checked scalar reads: 1031² takes 5.5× as long as 1024² with the same launch. C is seeded and
-  stored element by element. [Intel source](ext/oneAPIExt.jl)
+  checked scalar reads: 1031² takes 4.5× as long as 1024² with the same launch, and at 128
+  registers 4100² 2.5× as long as 4096². C is seeded and stored element by element. [Intel source](ext/oneAPIExt.jl)
 - **Name clash.** A local function named like an imported `mxu_muladd!` can trigger the
   missing-workspace error. Give it another name.
 
@@ -438,12 +401,11 @@ The branch is on KernelInterface 0.4 and does not load with the released backend
 ### Integration with the current PoCL CPU backend
 
 `CPU()` already runs the same `@mxumem`/`mxu_muladd!` kernel in software. Native PoCL fits the
-existing storage, update and release hooks. The group stages and publishes collectively while a
+existing storage, load, multiply and release hooks. The group stages and publishes collectively while a
 CPU worker owns AMX tiles or SME ZA. PoCL needs per-CPU shape/type queries, Julia/LLVM emission
 its translator accepts (e.g. cooperative SPIR-V), and convergent per-tile lowering with AMX tile
 configuration/OS permission or SME streaming mode/vector length. Verify seeded/clipped results and
 native instructions on hardware. XMX uses a separate GPU driver.
-[Research](https://github.com/evelyne-ringoot/KernelAbstractions.jl/blob/6c53d05a0ab50d8a410f06a23dbfe2072fbeb0c8/opencl.md#opencl-issue)
 
 ### Integration with Metal
 
@@ -453,19 +415,29 @@ take device and threadgroup matrices, `@Const` arguments and their unit-range vi
 That covers FP16 inputs with FP32 accumulation and clipped tiles. Tensor operations need
 macOS 26, and the PR was tested on M1 and M3 Pro.
 
-A KA adapter is still to be written. It needs:
+A KA adapter is still to be written. `matmul2d` can run on several SIMD groups at once, as in
+Apple's example with four, so it fits the whole-workgroup hooks that B200 uses:
 
-- `mxu_shapes` to report the `matmul2d` tile where the device and the installed Metal.jl have it.
-- Transfers of its own, as on B200. The accumulator is an opaque tensor whose registers and lane
-  mapping Metal.jl owns, where a register adapter describes a lane layout.
-- A cooperative accumulator created from element types alone. KA seeds C before it sees a tile
-  of A or B, and `MtlCooperativeTensor{T}(op, A, B)` takes both.
-- Every lane of a SIMD group on the same path, and a run of the shared suite with `MetalBackend`,
-  including a padded request such as 33 work-items. None of this has run on Apple hardware.
+- `mxu_instruction` selects a `matmul2d` operation for the precision, tile and workgroup size,
+  where the device and the installed Metal.jl have it.
+- `mxu_storage` and `mxu_release` reserve threadgroup panels for A and B at `@mxumem`.
+  `mxu_load!` copies the caller's region into them, so data moves only there, although
+  `matmul2d` could read device matrices directly.
+- `mxu_initial` creates C's cooperative tensor at `@mxumem`, before any A or B is loaded.
+  `MtlCooperativeTensor{T}(op, A, B)` takes A and B, and the reserved panels can stand in for
+  them if it needs only their types and shapes. Metal.jl owns the tensor's registers and lane
+  mapping, so `mxu_load_c` and `mxu_store!` move C between it and the caller's view.
+- `mxu_muladd` runs `matmul2d` on the two panels into C.
+- Every SIMD group of the operation takes the same path. The shared suite runs with
+  `MetalBackend`, including a padded request such as 33 work-items. None of this has run on
+  Apple hardware.
 
 Before macOS 26, the 8×8×8 Float32 multiply-accumulate on SIMD-group matrices of Apple7 (M1) and
-later is the alternative. The original proposal has its hooks.
-[Original proposal](https://github.com/evelyne-ringoot/KernelAbstractions.jl/blob/6c53d05a0ab50d8a410f06a23dbfe2072fbeb0c8/metal_integration.md) · [Metal.jl tensor operations](https://github.com/JuliaGPU/Metal.jl/blob/main/docs/src/usage/kernel_advanced.md) · [Metal.jl matrices](https://metal.juliagpu.org/stable/api/kernel/#SIMD-group-matrices) · [Apple feature tables](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf) · [Metal 4 example](https://developer.apple.com/documentation/metal/running-inline-ml-operations-in-a-shader-with-metal-4)
+later is the alternative, as a register instruction whose lane layout Metal.jl hides. Its adapter
+defines `mxu_load_a`, `mxu_load_b`, `mxu_load_c` and `mxu_store!` with `simdgroup_load` and
+`simdgroup_store`, called by all 32 lanes, and `mxu_muladd` with Metal.jl's `muladd` of three
+Float32 fragments. An area holds the fragments, so they must be `isbits`.
+[Metal.jl tensor operations](https://github.com/JuliaGPU/Metal.jl/blob/main/docs/src/usage/kernel_advanced.md) · [Metal.jl matrices](https://metal.juliagpu.org/stable/api/kernel/#SIMD-group-matrices) · [Apple feature tables](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf) · [Metal 4 example](https://developer.apple.com/documentation/metal/running-inline-ml-operations-in-a-shader-with-metal-4)
 
 ## Instruction coverage of the backend packages
 

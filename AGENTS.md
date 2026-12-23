@@ -9,7 +9,7 @@ Each device has a handoff brief. Follow the brief for the device you have, sched
 and GPU runs on that cluster, and record the results in the [PR draft](draft_pr.md).
 [AMD and NVIDIA](brief_hardware_agents.md) · [Stampede3 cluster](stampede3.md)
 
-After the API change, AMD and Intel confirm their timings with the
+After the Max 1550 changes, NVIDIA and AMD re-run the suite and their timings with the
 [confirmation brief](brief_api_confirm.md).
 
 # Wrapping more instructions in a backend package
@@ -19,11 +19,13 @@ To add matrix instructions to CUDA.jl or oneAPI.jl, follow the
 
 # Branch history
 
-Work on `er/tensorcores`. On 2026-12-19 it was replaced by `er/tensorcores_intel` at `d387292` plus
-the API change `3572f57`; `er/tensorcores_intel` stops at `d387292`. `er/tensorcores_intel_ki05` holds
-the KernelInterface 0.5 port.
+Work on `er/tensorcores`. On 2026-12-19 it was replaced by `er/tensorcores_old` at `d387292` plus
+the API change `3572f57`; `er/tensorcores_old` stops at `d387292`. `er/tensorcores_intel_ki05` holds
+the KernelInterface 0.5 port. `er/tensorcores` stays on KernelInterface 0.4 and is rebased onto 0.5
+once KernelAbstractions.jl#990 merges (decided 2026-12-23); don't port it before.
 
 In an older clone, run `git fetch` and `git switch -C er/tensorcores origin/er/tensorcores`. To keep
-unpushed commits from `er/tensorcores_intel`, run `git rebase origin/er/tensorcores` on them. Commits
+unpushed commits from your local `er/tensorcores_intel` (on the fork renamed `er/tensorcores_old`
+on 2026-12-23), run `git rebase origin/er/tensorcores` on them. Commits
 based on the old `er/tensorcores` (`9b93bba`) need `git rebase --onto origin/er/tensorcores 9b93bba`.
 Do not merge the histories.

@@ -1,8 +1,8 @@
 # Validating workgroup MXUs on hardware
 
 Start with the AMD GPU run below. This branch has register adapters for RDNA 3 and CDNA 2–4.
-The prototype produced WMMA/MFMA assembly offline. The next evidence needed is a correct
-matrix product and the corresponding instruction from the same kernel on a physical GPU.
+MI210, MI250, MI300X and MI350X have computed correct products with MFMA from the same kernel;
+no RDNA 3 card has run it.
 [MXU abstraction guidelines](MXU.md#reviewing-mxu-abstractions) · [AMD adapter](ext/AMDGPUExt.jl) · [Current validation results](draft_pr.md#hardware-and-testing)
 
 Use the `er/tensorcores` revision. The caller declares `a, b, c = @mxumem (TA, TC) (M, N, K)`,
@@ -38,10 +38,8 @@ julia .buildkite/develop_backend.jl https://github.com/JuliaGPU/AMDGPU.jl main
 ```
 
 This branch is on KernelInterface 0.4, and AMDGPU.jl's `main` has
-[AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284). MI210, MI250, MI300X and MI350X ran this tree on
-2026-12-18 with AMDGPU.jl `main` at `96c2802`, before the API change. After it, at `05bf345`, the four pass the suite
-but the tensor kernel is 1.9 to 2.7 times as slow; `56b4018` restores the reads without bounds checks.
-[Before and after](draft_pr.md#amd-before-and-after-the-api-change)
+[AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284). MI210, MI250, MI300X and MI350X ran `5e15c12`
+with AMDGPU.jl `main` at `96c2802`. Re-run them with the [confirmation brief](brief_api_confirm.md).
 The same four ran the KernelInterface 0.5 integration on 2026-12-18. That integration, with its own setup, is now on the branch `er/tensorcores_intel_ki05`.
 [Dependencies](draft_pr.md#dependencies)
 
@@ -137,6 +135,5 @@ native results separately. [PR testing and results](draft_pr.md#hardware-and-tes
 
 The same public kernel and numerical suite are the entry points on other devices. The
 PR records the NVIDIA paths tested and what Metal, Intel XMX, OpenCL and PoCL CPU matrix
-units need next. The backend guide describes how to add an instruction. Device-specific
-observations from the earlier subgroup prototype are archived.
-[PR proposals](draft_pr.md#future-extensions) · [Backend guide](docs/src/implementations.md) · [Prototype hardware notes](https://github.com/evelyne-ringoot/KernelAbstractions.jl/blob/6c53d05a0ab50d8a410f06a23dbfe2072fbeb0c8/brief_hardware_agents.md)
+units need next. The backend guide describes how to add an instruction.
+[PR proposals](draft_pr.md#future-extensions) · [Backend guide](docs/src/implementations.md)

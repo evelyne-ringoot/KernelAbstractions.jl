@@ -325,7 +325,9 @@ $(read(path, String))
 - Short views describe edges. For input sizes `(m,k)` and `(k,n)`, pass a `C` of
   size `(m,n)`, with `m ≤ M`, `n ≤ N` and `k ≤ K`. Missing input elements contribute
   zero. Only elements of the output view are written. Empty K preserves the initial C.
-  A `K` that is not a multiple of the instruction's depth is padded with zeros.
+  A `K` that is not a multiple of the instruction's depth is padded with zeros. Inside
+  `@inbounds`, a region of A or B must have the declared size, because `mxu_load!` then reads
+  it without checks.
 - The types select the input and accumulator precisions. An eligible native instruction
   is preferred. A supported scalar implementation emits one warning per device and type
   pair. An unsupported precision produces a launch-time error.
@@ -392,21 +394,23 @@ any of the eight combinations of global and shared memory.
 Hardware and software can round differently. The following register instructions are
 available for the indicated input and accumulator precisions.
 
-| Elements of `A` and `B` | Elements of `C` | NVIDIA (CUDA.jl), from compute capability | AMD (AMDGPU.jl) |
-|:------------------------|:----------------|:-------------------------------------------|:----------------|
-| `Float16`               | `Float32`       | 7.0: `(32, 8, 4)`; 7.5: `(16, 8, 8)`; 8.0: `(16, 8, 16)` | RDNA 3, Instinct MI200, MI300 and MI350: `(16, 16, 16)` |
-| `Float16`               | `Float16`       | 7.0: `(32, 8, 4)`; 7.5: `(16, 8, 8)`; 8.0: `(16, 8, 16)` |                 |
-| `BFloat16`              | `Float32`       | 8.0: `(16, 8, 16)`, `(16, 8, 8)`           | RDNA 3, Instinct MI200, MI300 and MI350: `(16, 16, 16)` |
-| `Float32`               | `Float32`       |                                            | Instinct MI200, MI300 and MI350: `(16, 16, 4)` |
-| `Float64`               | `Float64`       | 8.0: `(8, 8, 4)`                           |                 |
-| `Int8`, `UInt8`         | `Int32`         | 7.5: `(8, 8, 16)`; 8.0: `(16, 8, 32)`, `(16, 8, 16)` |                 |
+| Elements of `A` and `B` | Elements of `C` | NVIDIA (CUDA.jl), from compute capability | AMD (AMDGPU.jl) | Intel (oneAPI.jl) |
+|:------------------------|:----------------|:-------------------------------------------|:----------------|:------------------|
+| `Float16`               | `Float32`       | 7.0: `(32, 8, 4)`; 7.5: `(16, 8, 8)`; 8.0: `(16, 8, 16)` | RDNA 3, Instinct MI200, MI300 and MI350: `(16, 16, 16)` | Data Center GPU Max: `(8, 32, 16)` |
+| `Float16`               | `Float16`       | 7.0: `(32, 8, 4)`; 7.5: `(16, 8, 8)`; 8.0: `(16, 8, 16)` |                 |                   |
+| `BFloat16`              | `Float32`       | 8.0: `(16, 8, 16)`, `(16, 8, 8)`           | RDNA 3, Instinct MI200, MI300 and MI350: `(16, 16, 16)` |                   |
+| `Float32`               | `Float32`       |                                            | Instinct MI200, MI300 and MI350: `(16, 16, 4)` |                   |
+| `Float64`               | `Float64`       | 8.0: `(8, 8, 4)`                           |                 |                   |
+| `Int8`, `UInt8`         | `Int32`         | 7.5: `(8, 8, 16)`; 8.0: `(16, 8, 32)`, `(16, 8, 16)` |                 |                   |
 
 An NVIDIA device has the shapes up to its compute capability, and the one of the highest is
 its default. `(32, 8, 4)` are the four `8×8×4` products that a warp computes with the
 instruction of compute capability 7.0, each with its own rows of `A` and `C` and all with
 the same block of `B`. Some devices of compute capability 7.5 have no tensor cores, and
 nothing but their name tells: those whose name contains `RTX` or `T4` are taken to have
-them, and the others (GTX 16xx, T400 to T2000) compute in software.
+them, and the others (GTX 16xx, T400 to T2000) compute in software. On Intel, `(8, 32, 16)`
+is two sub-groups of 16 lanes that share A, each computing an `(8, 16, 16)` product with
+`dpas`.
 
 `BFloat16` is the type of [BFloat16s.jl](https://github.com/JuliaMath/BFloat16s.jl), which
 defines its arithmetic. The integer accumulators wrap around like Julia's. On NVIDIA GPUs,

@@ -50,8 +50,4 @@ macros for syntax.
 Record the revision, device, resource use and timings in the PR draft.
 [Hardware validation](brief_hardware_agents.md) · [Validation results](draft_pr.md#hardware-and-testing)
 
-The subgroup prototype and its measurements are preserved at `6c53d05` on
-`er/tensorcores`. The archived briefs record its API alternatives and hardware
-research. [API proposals](https://github.com/evelyne-ringoot/KernelAbstractions.jl/blob/6c53d05a0ab50d8a410f06a23dbfe2072fbeb0c8/api_design.md) · [NVIDIA designs and sources](https://github.com/evelyne-ringoot/KernelAbstractions.jl/blob/6c53d05a0ab50d8a410f06a23dbfe2072fbeb0c8/nvidia_design.md) · [Handover and decisions](https://github.com/evelyne-ringoot/KernelAbstractions.jl/blob/6c53d05a0ab50d8a410f06a23dbfe2072fbeb0c8/decisions.md)
-
-The PR covers the proposed Metal, OpenCL and PoCL adapters. [Future extensions](draft_pr.md#future-extensions) · [Archived Metal proposal](https://github.com/evelyne-ringoot/KernelAbstractions.jl/blob/6c53d05a0ab50d8a410f06a23dbfe2072fbeb0c8/metal_integration.md) · [Archived OpenCL research](https://github.com/evelyne-ringoot/KernelAbstractions.jl/blob/6c53d05a0ab50d8a410f06a23dbfe2072fbeb0c8/opencl.md#opencl-issue)
+The PR covers the proposed Metal, OpenCL and PoCL adapters. [Future extensions](draft_pr.md#future-extensions)

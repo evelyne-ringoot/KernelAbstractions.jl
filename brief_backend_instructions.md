@@ -123,11 +123,14 @@ Notes on the table (for the agent implementing this):
 
 ## Intel: oneAPI.jl
 
-Base on oneAPI.jl `main`, which has #815 since `e6b6aa9`. SPIR-V has one instruction: M is
+Base on oneAPI.jl `main`, which has #815 since `e6b6aa9` and is on KernelInterface 0.5 since
+`ea6c6e5`, which KA's branch is not: for step 3, compare the old call's generated code instead. SPIR-V has one instruction: M is
 the length of the result vector (a scalar for M = 1), N the sub-group width, K a constant operand, and flags give
 the element types. So a row is input type, accumulator type, flags, K and register types,
 for M in 1, 2, 4 and 8, the only values IGC accepts. Derive the mangled `__spirv_SubgroupMatrixMultiplyAccumulateINTEL`
-name from the register types.
+name from the register types. Name each input pair after its OpenCL built-in without `intel_`, as
+#815 did (`sub_group_bf16_bf16_matrix_mad_k16`, `sub_group_i8_u8_matrix_mad_k32`,
+`sub_group_tf32_tf32_matrix_mad_k8`); C's type and M are overloads.
 [Present wrapper](https://github.com/JuliaGPU/oneAPI.jl/blob/78fb960f28c16f731ab1500978108beddd4785b8/src/device/matrix.jl)
 
 oneAPI.jl offers one form of `dpas` today: FP16 → FP32 at 8×16×16, on Xe-HPC, the Max 1550's
@@ -180,7 +183,9 @@ Notes on the table (for the agent implementing this):
   `ocloc compile -spirv_input -file k.spv -device pvc -options " -igc_opts 'DumpVISAASMToConsole=1'"`.
   oneAPI.jl does not call it and nobody has tried it here. Not in this task: the `device NA`
   rows stay as they are.
-- **The shape query offers a row only on devices that ran it.** That is the Max 1550. From
+- **The shape query offers a row only on devices that ran it.** That is the Max 1550. It never
+  offers TF32 as Float32 → Float32, which means full precision on every backend; TF32 is
+  reached only by its own name (decided 2026-12-23). From
   compute runtime 26.48, Level Zero reports the supported forms itself
   (`ZE_extension_device_compute_dotproduct_ext_properties`).
 
