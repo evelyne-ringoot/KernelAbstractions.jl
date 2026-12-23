@@ -63,9 +63,9 @@ Three parties share the work.
 - **KA** runs the inner K loop and covers the declared tile with the backend's instructions.
   For A `(m,k)` and B `(k,n)` it checks that C is `(m,n)` and `m≤M, n≤N, k≤K` before writing.
   Short inputs read as zero, only valid C is stored, and an empty K contributes nothing. It
-  builds the native registers from the adapter's layouts. When every K step lies inside A and
-  B, the reads skip the bounds checks, and a register that is a column of dense device memory
-  is one vector load. The workgroup size must be known at construction or through
+  builds the native registers from the adapter's layouts. A step inside A or B is read after
+  one bounds check, or none under `@inbounds`, and a register that is a column of dense device
+  memory is one vector load. The workgroup size must be known at construction or through
   `workgroupsize=`, because the launch selects the device's workspace.
 - **A backend adapter** supplies shapes, lane layouts, register types and a multiply. B200 also
   supplies shared panels, tensor-memory transfers and their fences.
@@ -166,8 +166,8 @@ FP16 tensor peak.
   to 1.6 times as fast.
   [More AMD instructions](#future-extensions)
 - **AMD after the API change.** The API change made the tensor kernel 1.9 to 2.7 times as slow
-  on AMD. With the reads without bounds checks restored (`56b4018`), MI210, MI250 and MI350X are
-  faster than before at 4096² and 18% to 35% slower at 512².
+  on AMD. With the fix, the four GPUs are 11% to 24% faster than before at 4096² and 15% to 28%
+  slower at 512².
   [Before and after](#amd-before-and-after-the-api-change)
 - **FP32 vendor GEMMs.** The vendor column is an FP32 GEMM on Max 1550 only. oneMKL reaches 97%
   of its FP32 peak at 4096². rocBLAS in FP32 selects FP32 MFMA kernels and takes 3,523.3 µs on
@@ -199,8 +199,8 @@ FP16 tensor peak.
 
 **Launch parameters.** They are keywords of the example, as in
 `optimized_matmul!(backend, C, A, B; step = 32, workgroupsize = (16, 16), tile = (128, 128), factor = (4, 2))`.
-The benchmark picks `step` per tile from the selected instruction: on the native paths of B200 and
-Hopper 128 for 64×64 and 64 for 128×256, on register instructions 32 and 16.
+The benchmark picks `step` from the selected instruction: on the native paths of B200 and Hopper
+128 for 64×64 and 64 for 128×256, on register instructions 32 below 2048² and 16 from 2048².
 A factor counts native fragments: 16×8 outputs on NVIDIA, 8×32 on Max 1550 and 16×16 on AMD.
 
 | GPU | Matrix | `workgroupsize` | `tile` | `factor` |
@@ -234,36 +234,39 @@ before the API change. The NVIDIA GPUs ran it after the API change.
 
 ### AMD before and after the API change
 
-Tensor kernel in µs before the API change (`d387292`), after it (`05bf345`) and with the fix
-(`56b4018`), with the same AMDGPU.jl (`main` at `96c2802`) and packages, the faster of two runs
-of each. Before and after ran on the same node in the order old, new, new, old; the fix ran in a
-later job with both again, which matched these columns within 2% at 512². 512² uses the
-default launch, with step 256 before the API change and 32 after. 4096²
-uses the fastest launch parameters measured on that revision. After the API change these are
-`(8, 8)`, `(64, 64)`, `(4, 4)` on every GPU. With the fix they are the example's defaults, within
-1.5% of the fastest found.
+Tensor kernel in µs before the API change (`d387292`), after it (`05bf345`) and with the fix,
+with the same AMDGPU.jl (`main` at `96c2802`) and packages, the faster of two runs of each.
+Before and after ran on the same node in the order old, new, new, old; the fix ran in later
+jobs, which on MI250 and MI300X ran both again and matched these columns within 1% at 512².
+512² uses the default launch, with step 256 before the API change and 32 after. 4096² uses
+the fastest launch parameters measured on that revision. After the API change these are
+`(8, 8)`, `(64, 64)`, `(4, 4)` on every GPU. With the fix they are the example's defaults.
 
 | GPU | 512² before | 512² after | 512² fixed | 4096² before | 4096² after | 4096² fixed |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| MI210 | 66.4 | 125.3 | 82.5 | 3,648.8 | 8,190.4 | 3,624.2 |
-| MI250, one die | 63.6 | 121.7 | 74.8 | 3,746.9 | 8,391.6 | 3,603.3 |
-| MI300X | 39.4 | 78.5 | pending | 904.1 | 2,471.5 | pending |
-| MI350X | 32.3 | 69.1 | 43.7 | 864.0 | 2,318.7 | 789.8 |
+| MI210 | 66.4 | 125.3 | 76.5 | 3,648.8 | 8,190.4 | 2,814.5 |
+| MI250, one die | 63.6 | 121.7 | 73.7 | 3,746.9 | 8,391.6 | 2,836.9 |
+| MI300X | 39.4 | 78.5 | 47.9 | 904.1 | 2,471.5 | 801.5 |
+| MI350X | 32.3 | 69.1 | 41.3 | 864.0 | 2,318.7 | 700.1 |
 
 - **Cause: the K loop checked every read.** Before the API change, blocks inside A and B ran a
   loop without checks: at 512² on MI210, 78 instructions around 4 MFMA. After it, the one loop
   checked every element: 930 instructions around 8 MFMA with 40 conditional branches.
-- **Fix.** On AMD, a step that lies inside A or B is again read without checks, after one
-  check per load. Edge tiles and short steps keep the zero-filling reads. The kernel uses at most 12 more vector registers than at `05bf345`, with
-  the same occupancy and no scratch memory. [Loads](src/mxu.jl)
-- **Remaining gap.** At 512², 1024² and 2048² the fix is 18% to 35% slower than before the API
-  change, and within 8% at 1031². Its loop holds both reads behind a branch per load: 1,097
-  instructions around 8 MFMA at 512² on MI210.
-- **Step.** With the fix, `matmul_step`'s 16 is the fastest step at 4096² with the 128×256
-  tile. At 512², 128 or 256 is about 10% faster than its 32.
-- **Checks.** With the fix, the results are exact at 64², 512², 1031² and 67², and the suite
-  passes 137 of 137 on MI210, MI250 and MI350X, with `v_mfma_` for FP16, BF16 and FP32. The suite
-  takes 8 to 15 minutes, where it took one to two before the API change.
+- **Fix.** `mxu_load!` reads a step inside A or B without checks under `@inbounds`, and after
+  one check per load otherwise. The example loads the tiles inside C under `@inbounds`, each step
+  after the previous multiply. Edge tiles and short steps keep the zero-filling reads. The
+  128×256 tile uses 204 to 206 vector registers instead of 424 to 432, so two wavefronts share a
+  SIMD instead of one, with no scratch memory.
+  [Loads](src/mxu_workgroup.jl) · [Example](examples/tensor_matmul_optimized.jl)
+- **Remaining gap.** At 512² the fix is 15% to 28% slower than before the API change. Its loop
+  has 232 instructions around 8 MFMA on MI210, down from 1,097 with one check per load, and
+  ends by waiting for 16 of its 22 loads.
+- **Step.** `matmul_step` takes 16 from 2048², where it is 14% to 17% faster than 32 on MI210
+  and MI350X, and 32 below. At 512² and 4096² it is unchanged.
+- **Checks.** With the fix, the results are exact at 64², 67², 512², 1031² and 1040², and at
+  512² with step 48, which ends with a short step. The suite passes 137 of 137 on the four GPUs,
+  with `v_mfma_` for FP16, BF16 and FP32. It takes 9 to 13 minutes, where it took one to two
+  before the API change.
 
 ### Peak rates
 
@@ -290,8 +293,8 @@ per Xe-core times 64 Xe-cores and 1.6 GHz. One MI250 die is half the card.
 - **This tree.** The Max 1550, the four AMD GPUs and the Hopper GPUs have run the branch rebased
   onto `main` and without #990. The RTX PRO and B200 results are from before the rebase. The
   docs build has not run on it either.
-- **Reads without bounds checks (`56b4018`).** It changes the shared read path: Max 1550 and
-  the NVIDIA GPUs need to re-run the suite and their timings. MI300X has not timed it.
+- **Reads without bounds checks.** They change the shared read path, the example and
+  `matmul_step`: Max 1550 and the NVIDIA GPUs need to re-run the suite and their timings.
   [Before and after](#amd-before-and-after-the-api-change)
 - **`wgmma` on an H100.** Only the H200 has run it. The H100s ran `mma.sync`.
 - **KernelInterface 0.5.** NVIDIA has run only on 0.4.
