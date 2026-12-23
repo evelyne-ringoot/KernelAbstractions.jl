@@ -285,8 +285,6 @@ per Xe-core times 64 Xe-cores and 1.6 GHz. One MI250 die is half the card.
 ## Open items
 
 - **RTX 4060.** Not run and not timed.
-- **H100 NVL at 1031².** The new API is 3.6% slower than `d387292`: 113.9 µs against 109.9 µs,
-  the faster of two runs each. Its generated code is not compared yet.
 - **RTX PRO 6000.** Needs a rerun of the suite: it passed 196 checks before the last view checks
   were added.
 - **This tree.** The Max 1550, the four AMD GPUs and the Hopper GPUs have run the branch rebased
