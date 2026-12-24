@@ -27,6 +27,25 @@ end
 # selects a register instruction or returns nothing for software.
 mxu_instruction(backend::Backend, tile, items, declarations) = mxu_register_instruction(backend, tile)
 
+# The 32-bit registers each work-item can give its accumulators when `threads` work-items share
+# the register file, without limit if the backend doesn't say.
+mxu_registers(::Backend, threads) = typemax(Int)
+
+# For units that each keep one native piece of C: the shape of the first of `candidates`, in the
+# backend's order of preference, that divides the tile into at most one piece per unit, in a
+# workgroup of at least one unit padded to whole units, and whose C layout fits the registers.
+# Recursion resolves each candidate's type when compiling; a loop dispatched at every launch.
+mxu_unit_shape(backend, tile, items, ::Tuple{}) = nothing
+function mxu_unit_shape(backend, (M, N, K), items, candidates::Tuple)
+    op = first(candidates)
+    (m, n, k), width = mxu_shape(op), mxu_width(op)
+    units = cld(items, width)
+    registers = mxu_registers(backend, width * units)
+    accumulators = cld(sizeof(mxu_operand(op, Val(:c), 0).registers), 4)
+    fits = width <= items && all(iszero, (M, N, K) .% (m, n, k)) && M ÷ m * (N ÷ n) <= units && accumulators <= registers
+    return fits ? (m, n, k) : mxu_unit_shape(backend, (M, N, K), items, Base.tail(candidates))
+end
+
 function mxu_piece_shape(shape, instruction, factor)
     return map(shape, instruction, ntuple(i -> Base.get(factor, i, 1), length(shape))) do limit, native, repeat
         repeat > limit ÷ native ? limit : repeat * native

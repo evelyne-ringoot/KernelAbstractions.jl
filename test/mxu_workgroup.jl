@@ -582,6 +582,17 @@ function workgroup_mxu_tests(backend, AT)
         c = workgroup_mxu_positions(cuda.WGMMA{N, Float16, Float32}(), Val(:c))
         @test Set(c) == Set((i, j) for i in 0:63, j in 0:(N - 1)) && length(c) == 64N
     end
+    # A piece whose accumulators don't fit the registers of a large workgroup uses mma.sync:
+    # on an H100 ptxas rejected 256×256 tiles with 4 and 8 warpgroups. The device gives the registers.
+    @testset "wgmma pieces of $shape with $items work-items" for (shape, items, columns) in (
+            cuda !== nothing && b isa cuda.CUDABackend ? (
+                    ((64, 64, 128), 256, 32), ((128, 256, 64), 256, 256), ((128, 256, 64), 384, 256),
+                    ((128, 256, 16), 512, 128), ((128, 256, 16), 1024, 64), ((256, 256, 16), 512, nothing),
+                    ((256, 256, 32), 1024, nothing),
+                ) : ()
+        )
+        @test cuda.sm90_mma(b, shape..., items) == (columns === nothing ? nothing : cuda.SM90MMA{shape[3], columns})
+    end
 
     @testset "input and accumulator precisions" begin
         x = 1.0f0 + 2.0f0^(-16)

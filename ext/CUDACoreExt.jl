@@ -126,9 +126,15 @@ macro ptx(asm, args...)
     return esc(:(@asmcall($asm, $constraints, true, Cvoid, Tuple{$(types...)}, $(args...))))
 end
 
-# A panel holds the declared K, in whole K16 steps up to 128, for a validated tile and workgroup size.
+# A panel holds the declared K, at most 128 as validated on B200 and Hopper.
+const PANEL_DEPTH = 128
+# The A and B panels of a tile fit a block's static shared memory.
+panels_fit(M, N, K, TA) = K <= PANEL_DEPTH &&
+    (M + N) * K * sizeof(TA) <= CUDACore.attribute(CUDACore.device(), CUDACore.DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK)
+
+# A panel holds the declared K in whole K16 steps, for a validated tile and workgroup size.
 function sm100_depth(M, N, K, items)
-    iszero(K % 16) && K <= 128 || return nothing
+    iszero(K % 16) && K <= PANEL_DEPTH || return nothing
     return (M, N) == (64, 64) || (M, N, items) in ((128, 128, 256), (128, 256, 256), (128, 256, 384)) ? K : nothing
 end
 
@@ -140,15 +146,17 @@ end
 
 # The columns N of wgmma's m64nNk16 shapes for FP16 → FP32.
 const SM90_COLUMNS = 8:8:256
-# The launch pads the workgroup to whole warpgroups, and KA gives each at most one 64×columns
-# piece: the narrowest that divides N without leaving more pieces than warpgroups. As on SM100,
-# the FP16 panels hold the declared K, in K16 steps up to 128, in static shared memory.
-function sm90_mma(M, N, K, items)
-    iszero(K % 16) && K <= 128 && iszero(M % 64) && items >= 128 && (M + N) * K * 2 <= 48 * 1024 || return nothing
-    for columns in SM90_COLUMNS
-        iszero(N % columns) && M ÷ 64 * (N ÷ columns) <= cld(items, 128) && return SM90MMA{K, columns}
-    end
-    return nothing
+# Each thread's share of a block's registers, at most the 255 a thread can address, less the 32
+# that ptxas needed besides a wgmma piece's accumulators on an H100.
+KA.mxu_registers(::CUDABackend, threads) =
+    min(255, CUDACore.attribute(CUDACore.device(), CUDACore.DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_BLOCK) ÷ threads) - 32
+
+# Each warpgroup holds one piece, of the narrowest wgmma that fits, and shares the FP16 panels as
+# on SM100. Otherwise the tile uses mma.sync.
+function sm90_mma(b, M, N, K, items)
+    panels_fit(M, N, K, Float16) || return nothing
+    shape = KA.mxu_unit_shape(b, (M, N, K), items, WGMMAS)
+    return isnothing(shape) ? nothing : SM90MMA{K, shape[2]}
 end
 function supports_wgmma()
     dev = CUDACore.device()
@@ -159,7 +167,7 @@ end
 function KA.mxu_instruction(b::CUDABackend, tile::Type{<:MXUConfig{M, N, K, Float16, Float32}}, ::Val{T}, declarations::Integer) where {M, N, K, T}
     depth = declarations == 1 && T >= 128 && supports_tcgen05() ? sm100_depth(M, N, K, T) : nothing
     isnothing(depth) || return SM100MMA{depth}
-    native = declarations == 1 && supports_wgmma() ? sm90_mma(M, N, K, T) : nothing
+    native = declarations == 1 && supports_wgmma() ? sm90_mma(b, M, N, K, T) : nothing
     return isnothing(native) ? KA.mxu_register_instruction(b, tile) : native
 end
 # One work-item issues the K16 multiplies for the entire workgroup's accumulator.
@@ -376,6 +384,8 @@ end
 
 # One warpgroup's native instruction: a K16 step of m64nNk16 from shared-memory descriptors.
 const WGMMA{N, TA, TC} = MXUConfig{64, N, 16, TA, TC, 128, CUDABackend}
+# The FP16 → FP32 instructions, narrowest first, so that the warpgroups share the tile.
+const WGMMAS = Tuple(WGMMA{N, Float16, Float32}() for N in SM90_COLUMNS)
 @inline warpgroup(::SM90Config{M, N, K, TA, TC, D, Columns}) where {M, N, K, TA, TC, D, Columns} = WGMMA{Columns, TA, TC}()
 # Each warp holds mma.sync's 16-row C layout, repeated over the N columns.
 @inline mxu_operand(::WGMMA{N, TA, TC}, ::Val{:c}, lane) where {N, TA, TC} =

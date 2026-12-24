@@ -180,6 +180,12 @@ An optional `mxu_load_operand(dest, X, i, j)` can issue an asynchronous copy for
 sources. The following multiply must wait for its completion. Every subgroup must reach
 workgroup barriers, including subgroups with no output piece.
 
+A backend whose units each keep one native piece of C can pass its instructions, in order of
+preference, to `mxu_unit_shape(backend, (M, N, K), items, candidates)`. It returns the shape of
+the first that divides the tile, gives each unit at most one piece and, if the backend defines
+`mxu_registers(backend, threads)`, the 32-bit registers each work-item can give its accumulators,
+whose C layout fits them. Without it, the registers are unlimited. CUDA selects `wgmma` this way.
+
 A backend can still implement `(obj::KernelAbstractions.Kernel{MyBackend})(args...; ndrange, workgroupsize)`
 to launch kernels itself, e.g. while it is being ported to KernelInterface. That relies on
 KernelAbstractions internals: it has to choose the launch with
