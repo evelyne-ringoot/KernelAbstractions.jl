@@ -387,7 +387,7 @@ on 0.4 and moves to 0.5 by a rebase once #990 merges. It needs:
   kernel for 4096² on MI210 uses 32×32×8. A fork branch
   of AMDGPU.jl wraps 32 dense MFMA instructions, each run on hardware. Neither AMDGPU.jl nor
   this PR has them yet.
-  [Fork branch](https://github.com/evelyne-ringoot/AMDGPU.jl/tree/er/mfma-cdna-extensions) · [Its test report](https://github.com/evelyne-ringoot/AMDGPU.jl/blob/er/mfma-cdna-extensions/MFMA_CDNA_TEST_REPORT.md)
+  [Fork branch](https://github.com/evelyne-ringoot/AMDGPU.jl/tree/er/mfma-cdna-extensions) · [AMDGPU.jl#1313](https://github.com/JuliaGPU/AMDGPU.jl/pull/1313)
 - **Intel XMX.** The adapter calls FP16 → FP32 `dpas`. [oneAPI.jl#848](https://github.com/JuliaGPU/oneAPI.jl/pull/848) (open) wraps all 36
   dense Xe-HPC forms (FP16, BF16, 8-bit integers and TF32, at 1, 2, 4 or 8 rows), each run on a Max 1550.
   This PR doesn't register them yet. 8-lane Arc devices, unaligned vector loads, vector C
@@ -479,4 +479,4 @@ the Intel forms not in oneAPI.jl#848, were read from vendor documentation, LLVM 
 [SPIR-V extension](https://github.khronos.org/SPIRV-Registry/extensions/INTEL/SPV_INTEL_subgroup_matrix_multiply_accumulate.html) ·
 [IGC `dpas` lowering](https://github.com/intel/intel-graphics-compiler/blob/master/IGC/Compiler/Optimizer/OpenCLPasses/SpvSubgroupMMAResolution/SpvSubgroupMMAResolution.cpp) ·
 [AMD instruction calculator](https://github.com/ROCm/amd_matrix_instruction_calculator) ·
-[AMD fork test report](https://github.com/evelyne-ringoot/AMDGPU.jl/blob/er/mfma-cdna-extensions/MFMA_CDNA_TEST_REPORT.md)
+[AMDGPU.jl#1313](https://github.com/JuliaGPU/AMDGPU.jl/pull/1313)

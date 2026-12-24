@@ -4,7 +4,7 @@ AMDGPU.jl#1284, now merged, wraps three MFMA instructions. A fork branch wraps t
 ones whose element types Julia has, each run on hardware that has it. Do the same for CUDA.jl
 (NVIDIA agent) and oneAPI.jl (Intel agent). The tables below list every instruction still to
 be included. No KA code changes in this task.
-[AMD branch](https://github.com/evelyne-ringoot/AMDGPU.jl/tree/er/mfma-cdna-extensions) · [Its test report](https://github.com/evelyne-ringoot/AMDGPU.jl/blob/er/mfma-cdna-extensions/MFMA_CDNA_TEST_REPORT.md) · [Coverage table](draft_pr.md#instruction-coverage-of-the-backend-packages) · [Guidelines](MXU.md#reviewing-mxu-abstractions)
+[AMD branch](https://github.com/evelyne-ringoot/AMDGPU.jl/tree/er/mfma-cdna-extensions) · [AMDGPU.jl#1313](https://github.com/JuliaGPU/AMDGPU.jl/pull/1313) · [Coverage table](draft_pr.md#instruction-coverage-of-the-backend-packages) · [Guidelines](MXU.md#reviewing-mxu-abstractions)
 
 ## Method, as done for AMD
 
