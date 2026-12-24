@@ -431,7 +431,10 @@ on 0.4 and moves to 0.5 by a rebase once #990 merges. It needs:
   would avoid this. [Panel loader](ext/CUDACoreExt.jl)
 - **NVIDIA fragment loads and stores.** `ldmatrix`, `stmatrix` and `movmatrix` load, store and
   transpose an `mma.sync` fragment for a whole warp. LLVM has the intrinsics. Neither CUDA.jl
-  nor this PR uses them.
+  nor this PR uses them. On the register path, each A register holds two values a column apart,
+  so column-major A is read 16 bits at a time from global memory. Staging A in shared memory
+  and reading it with one `ldmatrix` per fragment would replace those reads. The API allows
+  this: `mxu_synchronize` covers areas in shared memory.
 - **Sparse multiplies.** NVIDIA's `mma.sp` and the sparse forms of `wgmma` and `tcgen05.mma`
   take A without its zeros, which are half of every row, and the positions of the kept values
   as extra inputs. AMD's `smfmac` is sparse as well. No backend package wraps them.
