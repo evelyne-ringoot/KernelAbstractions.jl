@@ -2,7 +2,7 @@
 
 Draft proposal to integrate tensorcores/matrix-multiply-units, so-called MXUs into KA. Summary: abstract the idea that a matmul is happening within a workgroup through a number of warps in sync of a user-selected number of tiles. Padding of tiles and threads is integrated. All matmul-like units, including the CPU AMX and similar, can fit into that structure, provided the hardware-plugins exist (CPU AMX still needs one), demonstrated through integration of several generations of NVIDIA architecture. Library source grows 11.6% by line count. The fastest precompile took 0.56 s longer than `main`. Five existing kernels generated identical optimized device LLVM.
 
-This is a first proposal draft tested on RTX PRO 6000 Blackwell Server Edition, B200, H100 NVL and SXM, H200, Intel Max 1550 and AMD MI210, MI250, MI300X and MI350X (RTX 4060 testing is pending), but the performance is still underwhelming so work in progress. The API is still under review and construction. The existing hardware integrations can be extended with more instructions: see the [instruction coverage](#instruction-coverage-of-the-backend-packages) and the [AMDGPU.jl branch](https://github.com/evelyne-ringoot/AMDGPU.jl/tree/er/mfma-cdna-extensions) that wraps 32 MFMA instructions. Discussion, comments, ideas, contributions welcome. A lot of the performance relies on writing the kernel in a parametric way, where parameters (tiles) are then optimized by hardware: users can write generic code, and then without hardware-specific knowledge beyond what a tensorcore is, run a parameter search.
+This is a first proposal draft tested on RTX PRO 6000 Blackwell Server Edition, B200, H100 NVL and SXM, H200, Intel Max 1550 and AMD MI210, MI250, MI300X and MI350X (RTX 4060 testing is pending), but the performance is still underwhelming so work in progress. The API is still under review and construction. The existing hardware integrations can be extended with more instructions: see the [instruction coverage](#instruction-coverage-of-the-backend-packages) and the [AMDGPU.jl branch](https://github.com/evelyne-ringoot/AMDGPU.jl/tree/er/mfma-cdna-extensions) that wraps 19 MFMA instructions. Discussion, comments, ideas, contributions welcome. A lot of the performance relies on writing the kernel in a parametric way, where parameters (tiles) are then optimized by hardware: users can write generic code, and then without hardware-specific knowledge beyond what a tensorcore is, run a parameter search.
 
 ## Proposal
 
@@ -385,7 +385,7 @@ on 0.4 and moves to 0.5 by a rebase once #990 merges. It needs:
 - **More AMD instructions.** The adapter calls three MFMA instructions, and better performance
   needs more: MI350X has 16×16×32 for FP16 and BF16, twice the K per instruction, and rocBLAS's
   kernel for 4096² on MI210 uses 32×32×8. A fork branch
-  of AMDGPU.jl wraps 32 dense MFMA instructions, each run on hardware. Neither AMDGPU.jl nor
+  of AMDGPU.jl wraps 19 dense MFMA instructions, each run on hardware. Neither AMDGPU.jl nor
   this PR has them yet.
   [Fork branch](https://github.com/evelyne-ringoot/AMDGPU.jl/tree/er/mfma-cdna-extensions) · [AMDGPU.jl#1313](https://github.com/JuliaGPU/AMDGPU.jl/pull/1313)
 - **Intel XMX.** The adapter calls FP16 → FP32 `dpas`. [oneAPI.jl#848](https://github.com/JuliaGPU/oneAPI.jl/pull/848) (open) wraps all 36
@@ -467,7 +467,8 @@ the Intel forms not in oneAPI.jl#848, were read from vendor documentation, LLVM 
 | Intel | `dpasw` | Xe-HPG | missing: device NA, SPIR-V missing | not registered |
 | Intel | `dpas` 2-bit integers and mixed integer widths | Xe-HPG, Xe-HPC, Xe2, Xe3 | missing: datatype NA, SPIR-V missing for 2-bit | not registered |
 | AMD | MFMA FP16 and BF16 at 16×16×16, FP32 at 16×16×4 | gfx90a, gfx942, gfx950 | AMDGPU.jl#1284 | registered |
-| AMD | 29 further dense MFMA: 32×32 tiles, K = 32 on gfx950, 8-bit integers, FP64, XF32, multi-block forms | gfx90a, gfx942, gfx950 | missing; wrapped on [a fork branch](https://github.com/evelyne-ringoot/AMDGPU.jl/tree/er/mfma-cdna-extensions), each run on MI210, MI250, MI300X or MI350X | not registered, [future work](#future-extensions) |
+| AMD | 16 further dense MFMA: 32×32 tiles, K = 32 on gfx950, 8-bit integers, FP64, XF32 | gfx90a, gfx942, gfx950 | missing; wrapped on [a fork branch](https://github.com/evelyne-ringoot/AMDGPU.jl/tree/er/mfma-cdna-extensions), each run on MI210, MI250, MI300X or MI350X | not registered, [future work](#future-extensions) |
+| AMD | MFMA multi-block forms | gfx90a, gfx942, gfx950 | missing: left out of AMDGPU.jl#1313 | not registered |
 | AMD | MFMA FP8, scaled FP8/FP6/FP4, sparse `smfmac` | gfx942, gfx950 | missing | not registered |
 | AMD | every MFMA on MI100 | gfx908 | excluded: none was available to run them | software path |
 | AMD | WMMA FP16 and BF16 → FP32 at 16×16×16 | RDNA 3, RDNA 4 | AMDGPU.jl | RDNA 3 registered, not run |
