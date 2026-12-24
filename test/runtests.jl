@@ -2037,6 +2037,20 @@ end
     @test KernelAbstractions.mxu_load_a(TestRegisterMXU(), whole((8, 4, 4), A), 5, 1) === KernelAbstractions.mxu_load_a(TestRegisterMXU(), A, 5, 1)
     @test isnothing(whole((5, 4, 4), A))
     @test KernelAbstractions.mxu_inside(KernelAbstractions.MXUWorkspace(plan((8, 4, 4)), nothing, Val(8)), piece(plan((8, 4, 4))), 9, 1) == (5, 1)
+    # Words of consecutive rows of one column: one vector load each from aligned dense memory,
+    # element reads after an odd row offset or with an odd leading dimension.
+    position = KernelAbstractions.MXUColumn(e -> (e % 2 + 2(e ÷ 2), e ÷ 2))
+    words = KernelAbstractions.MXURegisterLayout(Float16, NTuple{2, KernelAbstractions.MXUVec{2, Float16}}, position)
+    for (ld, offset) in ((8, 0), (8, 1), (9, 0))
+        P = Float16.(reshape(1:(4ld), ld, 4))
+        X = view(P, (offset + 1):(offset + 4), :)
+        GC.@preserve P begin
+            D = KernelAbstractions.MXUDense(reinterpret(Core.LLVMPtr{Float16, 0}, pointer(P, offset + 1)), 2ld, size(X))
+            W = KernelAbstractions.mxu_whole(words, X, 4, D)
+            @test W isa (ld == 8 && offset == 0 ? KernelAbstractions.MXUDense : KernelAbstractions.MXUWhole)
+            @test KernelAbstractions.mxu_load_operand(words, W, 1, 2) === KernelAbstractions.mxu_load_operand(words, X, 1, 2)
+        end
+    end
     @test_throws ArgumentError plan((16, 16, 16), (0, 2))
     @test_throws ArgumentError plan((16, 16, 16), (1, 2, 3))
 end

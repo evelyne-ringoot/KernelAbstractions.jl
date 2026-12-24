@@ -4,7 +4,7 @@ module CUDACoreExt
 # SM100 workspace shared by all work-items.
 
 import KernelAbstractions as KA
-import KernelAbstractions: MXUConfig, MXURegisterLayout, MXUVec, mxu_shapes, mxu_operand, mxu_load_operand, mxu_load_c, mxu_muladd,
+import KernelAbstractions: MXUConfig, MXURegisterLayout, MXUColumn, MXUVec, mxu_shapes, mxu_operand, mxu_load_operand, mxu_load_c, mxu_muladd,
     mxu_store!, mxu_software_type, mxu_load_values, mxu_store_c_values!
 import KernelInterface as KI
 import CUDACore
@@ -73,6 +73,8 @@ for (TA, TC, name, RA, RC, shapes) in (
     end
     # Derive the number of registers each lane contributes to an instruction.
     pa, pc = sizeof(RA) ÷ sizeof(TA), sizeof(RC) ÷ sizeof(TC)
+    # Each B word of several elements holds consecutive K rows of one column.
+    column = pa > 1 ? MXUColumn : identity
     for ((M, N, K), _) in shapes
         m = M == 32 ? 8 : M   # the rows of the instruction, of which a warp computes `M ÷ m`
         na, nb, nc = M * K ÷ 32pa, K * (M ÷ m) ÷ 4pa, M ÷ 4pc
@@ -83,7 +85,7 @@ for (TA, TC, name, RA, RC, shapes) in (
                 $TA, NTuple{$na, $RA}, e -> warp_position(lane, e, $pa, $M)
             )
             @inline mxu_operand(::$cfg, ::Val{:b}, lane) = MXURegisterLayout(
-                $TA, NTuple{$nb, $RA}, e -> warp_b_position(lane, e, $pa, $(8M ÷ m))
+                $TA, NTuple{$nb, $RA}, $column(e -> warp_b_position(lane, e, $pa, $(8M ÷ m)))
             )
             @inline mxu_operand(::$cfg, ::Val{:c}, lane) = MXURegisterLayout(
                 $TC, NTuple{$nc, $RC}, e -> warp_c_position(lane, e, $M, $TC)
@@ -92,6 +94,11 @@ for (TA, TC, name, RA, RC, shapes) in (
         end
     end
 end
+
+# Assembly reads a 32-bit B word. LLVM would merge a vector load with the element loads of the
+# fallback that the same load chooses at run time, into one load of their smaller alignment.
+@inline KA.mxu_load_vector(::Type{R}, p::Core.LLVMPtr{T, AS.Global}) where {R <: Union{Int32, MXUVec{2, Float16}}, T} =
+    reinterpret(R, @asmcall("ld.global.b32 \$0, [\$1];", "=r,l", UInt32, Tuple{UInt64}, UInt64(UInt(p))))
 
 ## SM100 tcgen05 whole-workgroup operations
 

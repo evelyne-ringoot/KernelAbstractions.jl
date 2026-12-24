@@ -161,12 +161,15 @@ Base.size(X::MXUDense) = X.size
     return MXUDense(D.first + sizeof(T) * i + j * D.stride, D.stride, size(X))
 end
 
-# The position of a register that holds consecutive rows of one column of its
-# instruction tile. From dense memory it is one vector load.
+# The position of a register that lies in its instruction tile as runs of consecutive rows of
+# one column. `MXUColumn(col)` is one run in column `col`. `MXUColumn(position)` gives the position
+# of each element where each word in `mxu_words` is a run, from a multiple of its length. From
+# dense memory each run is one vector load.
 struct MXUColumn{I}
     col::I
 end
 @inline (column::MXUColumn)(e) = (e, column.col)
+@inline (column::MXUColumn{<:Function})(e) = @inline column.col(e)
 
 # X as this lane reads it without bounds checks, or nothing. Its reads start at multiples of
 # `rows` rows.
@@ -178,9 +181,26 @@ end
     aligned & (max(D.stride, size(X, 2)) <= typemax(Int32)) || return nothing
     return MXUDense(D.first + layout.position.col * D.stride, D.stride, D.size)
 end
-@inline function mxu_load_operand(::MXURegisterLayout{T, R}, X::MXUDense{T, AS}, i, j) where {T, R, AS}
+# The vector R at p, declared 4-byte aligned. A backend can read it natively.
+@inline mxu_load_vector(::Type{R}, p::Core.LLVMPtr{T, AS}) where {R, T, AS} =
+    unsafe_load(reinterpret(Core.LLVMPtr{R, AS}, p), 1, Val(4))
+@inline function mxu_load_operand(::MXURegisterLayout{T, R}, X::MXUDense{T}, i, j) where {T, R}
     address = X.first + sizeof(T) * (i - 1) + widemul((j - 1) % Int32, X.stride % Int32)
-    return unsafe_load(reinterpret(Core.LLVMPtr{R, AS}, address), 1, Val(4))
+    return mxu_load_vector(R, address)
+end
+# Each word of a register whose words are runs is a register of one run, at its first element.
+# Where those cannot be vector loads, the register reads its elements.
+@inline mxu_run(::MXURegisterLayout{T, R}) where {T, R} = MXURegisterLayout(T, first(mxu_words(T, R)), MXUColumn(0))
+@inline mxu_whole(layout::MXURegisterLayout{T, R, <:MXUColumn{<:Function}}, X, rows, D::MXUDense{T}) where {T, R} =
+    something(mxu_whole(mxu_run(layout), X, rows, D), MXUWhole(X))
+@inline function mxu_load_operand(layout::MXURegisterLayout{T, R, <:MXUColumn{<:Function}}, X::MXUDense{T}, i, j) where {T, R}
+    W, count = mxu_words(T, R)
+    words = ntuple(Val(count)) do word
+        @inline
+        r, c = (i, j) .+ (@inline layout.position((word - 1) * (sizeof(W) ÷ sizeof(T))))
+        mxu_load_operand(mxu_run(layout), X, r, c)
+    end
+    return mxu_word(R, words)
 end
 
 # Work-items fill a shared destination in column-major logical order. A backend

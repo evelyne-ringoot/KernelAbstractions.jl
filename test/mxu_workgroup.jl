@@ -671,13 +671,14 @@ function workgroup_mxu_tests(backend, AT)
 
         # Aligned contiguous views read whole blocks where every K step lies inside them.
         # A declared K below the instruction's and a partial last step still read zeros.
-        for (K, k) in ((32, 32), (8, 8), (32, 24))
-            left, right = fill(Float16(NaN), 72, 40), fill(Float16(NaN), 40, 72)
+        # B also starts at an odd row offset or has an odd leading dimension.
+        for (K, k) in ((32, 32), (8, 8), (32, 24)), (row, ld) in ((3, 40), (4, 40), (3, 41))
+            left, right = fill(Float16(NaN), 72, 40), fill(Float16(NaN), ld, 72)
             a, bm = Float16.(rand(rng, -3:3, 64, k)), Float16.(rand(rng, -3:3, k, 64))
-            left[5:68, 3:(k + 2)], right[3:(k + 2), 5:68] = a, bm
+            left[5:68, 3:(k + 2)], right[row:(row + k - 1), 5:68] = a, bm
             seed = Float32.(rand(rng, 1:6, 64, 64))
             C = AT(seed)
-            av, bv = view(AT(left), 5:68, 3:(k + 2)), view(AT(right), 3:(k + 2), 5:68)
+            av, bv = view(AT(left), 5:68, 3:(k + 2)), view(AT(right), row:(row + k - 1), 5:68)
             workgroup_mxu_simple!(b, 128)(C, av, bv, Val((64, 64, depth(K))), Val((2, 2)); ndrange = 128)
             synchronize(b)
             @test Array(C) == seed .+ Float32.(a) * Float32.(bm)

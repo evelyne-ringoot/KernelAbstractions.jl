@@ -148,6 +148,24 @@ on CUDA.jl and oneAPI.jl. Run the suite and the fastest launches of the
   saves about three lines. Keep it only if the PTX of a 64×64×64 update is identical for every
   precision pair and the suite still passes. [CUDA source](ext/CUDACoreExt.jl)
 
+## Open changes
+
+- **B-word vector loads on AMD.** Each MFMA and WMMA B register holds consecutive K rows of one
+  column, as NVIDIA's `mma.sync` B words do. To opt in, add the first line after
+  ext/AMDGPUExt.jl:54, inside the `@eval` loop, and the second at top level:
+
+  ```julia
+  @inline mxu_operand(cfg::$cfg, ::Val{:b}, lane) = MXURegisterLayout($TA, $R, KernelAbstractions.MXUColumn(reverse ∘ mxu_operand(cfg, Val(:a), lane).position))
+  KernelAbstractions.mxu_dense(X::AMDGPU.ROCDeviceMatrix{T}) where {T} = KernelAbstractions.MXUDense(pointer(X), sizeof(T) * size(X, 1), size(X))
+  ```
+
+  Only FP32 MFMA, whose register is one `Float32`, then reads vectors. `mxu_words` splits an
+  `MXUVec` register into its elements, so the FP16 and BF16 registers keep element reads until
+  `MXUColumn` can take an `MXUVec` as one word. Check in the ISA that each register is one load:
+  on NVIDIA, LLVM merged it with the fallback's element loads until `mxu_load_vector` read it
+  with assembly. This changes AMD's generated code. Before it lands, re-run the suite and the
+  timings of the [confirmation brief](brief_api_confirm.md) on AMD.
+
 ## Report
 
 Record the revision and working changes, Julia, AMDGPU and ROCm versions, GPU model,

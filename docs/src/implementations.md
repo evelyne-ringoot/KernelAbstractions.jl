@@ -148,7 +148,11 @@ declared size and the declared shape splits into whole pieces and instructions, 
 without bounds checks; under `@inbounds` the caller vouches for the size. Clipped tiles, short regions and the software path keep the zero-filling reads. A register that holds consecutive rows of one
 column can give `MXUColumn(col)` as its position. Once `mxu_dense(X)` returns an `MXUDense`
 for the backend's device matrix, KA loads such a register with one vector load from 4-byte
-aligned operands. Intel XMX uses this for both operands.
+aligned operands. Intel XMX uses this for both operands. A tuple of registers that each hold
+consecutive rows of one column, from a multiple of their length, can give
+`MXUColumn(position)`. KA loads each register the same way, and otherwise reads its elements.
+NVIDIA's `mma.sync` B uses this. A backend can read a vector natively with a method of
+`mxu_load_vector(R, pointer)`.
 
 An area keeps, for each piece of its unit, the value that the load or `mxu_muladd` returned,
 in private storage that `@kernel` allocates. These values must be `isbits`.
