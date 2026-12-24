@@ -274,7 +274,7 @@ on 0.4 and moves to 0.5 by a rebase once #990 merges. It needs:
 | `dpas`: [oneAPI.jl#815](https://github.com/JuliaGPU/oneAPI.jl/pull/815) | merged, not released | `main` at `7638c9a` |
 | MFMA: [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284) | merged, not released | `main` at `96c2802` |
 | 16-lane kernels on Max 1550: an edit of oneAPI.jl, or KernelInterface 0.5 | declined upstream, or open | both ran, see below |
-| 256 registers per thread on Max 1550, 128 without: a `register_file` option in oneAPI.jl | [branch `er/register-file`](https://github.com/evelyne-ringoot/oneAPI.jl/tree/er/register-file), PR not yet opened | the edit plus the option on `7638c9a` |
+| 256 registers per thread on Max 1550, 128 without: a `register_file` option in oneAPI.jl | [oneAPI.jl#847](https://github.com/JuliaGPU/oneAPI.jl/pull/847), open | the edit plus the option on `7638c9a` |
 
 - **Why Intel needs more.** `dpas` needs a kernel compiled for 16 lanes, which line 40 of the
   [Intel source](ext/oneAPIExt.jl) requests. On KernelInterface 0.4, oneAPI.jl compiles every
@@ -388,7 +388,9 @@ on 0.4 and moves to 0.5 by a rebase once #990 merges. It needs:
   of AMDGPU.jl wraps 32 dense MFMA instructions, each run on hardware. Neither AMDGPU.jl nor
   this PR has them yet.
   [Fork branch](https://github.com/evelyne-ringoot/AMDGPU.jl/tree/er/mfma-cdna-extensions) · [Its test report](https://github.com/evelyne-ringoot/AMDGPU.jl/blob/er/mfma-cdna-extensions/MFMA_CDNA_TEST_REPORT.md)
-- **Intel XMX.** Int8 and BF16 `dpas`, 8-lane Arc devices, unaligned vector loads, vector C
+- **Intel XMX.** The adapter calls FP16 → FP32 `dpas`. [oneAPI.jl#848](https://github.com/JuliaGPU/oneAPI.jl/pull/848) (open) wraps all 36
+  dense Xe-HPC forms (FP16, BF16, 8-bit integers and TF32, at 1, 2, 4 or 8 rows), each run on a Max 1550.
+  This PR doesn't register them yet. 8-lane Arc devices, unaligned vector loads, vector C
   transfers and OpenCL remain.
   [Operand layout](https://registry.khronos.org/OpenCL/extensions/intel/cl_intel_subgroup_matrix_multiply_accumulate.html) · [SPIR-V instruction](https://github.khronos.org/SPIRV-Registry/extensions/INTEL/SPV_INTEL_subgroup_matrix_multiply_accumulate.html)
 - **Metal.** Software today. Metal.jl has merged the operands an adapter needs.
@@ -441,8 +443,9 @@ Float32 fragments. An area holds the fragments, so they must be `isbits`.
 
 ## Instruction coverage of the backend packages
 
-Matrix instructions that exist, what each Julia package wraps and what this PR registers. The NVIDIA and Intel
-rows were read from vendor documentation, LLVM and the package sources, last checked on 2026-12-18, and were not run.
+Matrix instructions that exist, what each Julia package wraps and what this PR registers. The NVIDIA rows, and
+the Intel forms not in oneAPI.jl#848, were read from vendor documentation, LLVM and the package sources, last checked on
+2026-12-18, and were not run.
 [Every instruction still to wrap, with sources](brief_backend_instructions.md)
 
 | Vendor | Instructions | Hardware | Julia package | This PR |
@@ -457,8 +460,8 @@ rows were read from vendor documentation, LLVM and the package sources, last che
 | NVIDIA | `tcgen05.mma` FP16 → FP32 | Blackwell data center | missing | registered, as inline PTX |
 | NVIDIA | `tcgen05.mma` BF16, TF32, FP8/FP6/FP4, 8-bit, block scaling, sparse | Blackwell data center | missing | not registered |
 | Intel | `dpas` FP16 → FP32 at 8×16×16 | Xe-HPC | oneAPI.jl#815 | registered |
-| Intel | `dpas` FP16 → FP32 at 1, 2 or 4 rows, FP16 → FP16 | Xe-HPC and later | missing | not registered |
-| Intel | `dpas` BF16, 8-bit and 4-bit integers, TF32 | Xe-HPG without TF32, Xe-HPC and later | missing | not registered |
+| Intel | `dpas` FP16 → FP32 at 1, 2 or 4 rows, FP16 → FP16 | Xe-HPC and later | missing; wrapped for Xe-HPC in [oneAPI.jl#848](https://github.com/JuliaGPU/oneAPI.jl/pull/848), open, each run on a Max 1550 | not registered, [future work](#future-extensions) |
+| Intel | `dpas` BF16, 8-bit and 4-bit integers, TF32 | Xe-HPG without TF32, Xe-HPC and later | missing; BF16, 8-bit and TF32 wrapped for Xe-HPC in [oneAPI.jl#848](https://github.com/JuliaGPU/oneAPI.jl/pull/848), open, each run on a Max 1550 | not registered, [future work](#future-extensions) |
 | Intel | every `dpas` form on Arc A-series (8 lanes) and on Xe2, Xe3 (16 lanes) | Xe-HPG, Xe2, Xe3 | missing: the shape query admits Xe-HPC only | not registered |
 | Intel | `dpas` FP8 and FP4, block-scaled `bdpas` | Xe3P | missing: device NA, datatype NA | not registered |
 | Intel | `dpasw` | Xe-HPG | missing: device NA, SPIR-V missing | not registered |

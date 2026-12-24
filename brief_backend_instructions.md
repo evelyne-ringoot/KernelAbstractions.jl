@@ -123,6 +123,10 @@ Notes on the table (for the agent implementing this):
 
 ## Intel: oneAPI.jl
 
+**Done for Xe-HPC** in [oneAPI.jl#848](https://github.com/JuliaGPU/oneAPI.jl/pull/848) (open):
+all 36 dense forms, 200/200 device tests on a Max 1550 with both drivers (2026-12-23). The rows below
+marked `add` are on it; the others remain.
+
 Base on oneAPI.jl `main`, which has #815 since `e6b6aa9` and is on KernelInterface 0.5 since
 `ea6c6e5`, which KA's branch is not: for step 3, compare the old call's generated code instead. SPIR-V has one instruction: M is
 the length of the result vector (a scalar for M = 1), N the sub-group width, K a constant operand, and flags give
