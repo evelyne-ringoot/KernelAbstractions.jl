@@ -125,7 +125,7 @@ CUDA.jl selects its toolkit then. Run the suite with `import CUDACore` and
 `workgroup_mxu_tests(CUDACore.CUDABackend, CUDACore.CuArray)`, then
 `julia examples/tensor_matmul_benchmark.jl dense n workgroupsize tile factor step` with your sweep's
 fastest parameters for each size. On `sm_90a` the suite expects `wgmma` for
-whole-workgroup FP16 tiles; only an H200 has run it. [CI setup](.buildkite/pipeline.yml)
+whole-workgroup FP16 tiles, as on the H100 NVL, H100 SXM and H200. [CI setup](.buildkite/pipeline.yml)
 
 ## Register warning on NVIDIA and Max 1550
 

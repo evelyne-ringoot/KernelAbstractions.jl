@@ -104,9 +104,9 @@ Shapes are M×N×K of one instruction. Devices that are not listed run in softwa
 
 | Hardware | Instruction | Inputs → accumulator, shape | Instruction comes from | Workgroup checks passed |
 | --- | --- | --- | --- | --- |
-| NVIDIA, compute capability 7.0 and later | `mma.sync`, per warp | FP16 → FP32 or FP16: four 8×8×4 (7.0), 16×8×8 (7.5), 16×8×16 (8.0). From 7.5 also 8-bit integers → Int32. From 8.0 also BF16 → FP32 and FP64 → FP64 | this PR, through LLVM's intrinsics | RTX PRO 6000: 196, H100 SXM: 244, RTX 4060 Laptop: 278, and CUDA.jl's CI target at v6.6.0 |
+| NVIDIA, compute capability 7.0 and later | `mma.sync`, per warp | FP16 → FP32 or FP16: four 8×8×4 (7.0), 16×8×8 (7.5), 16×8×16 (8.0). From 7.5 also 8-bit integers → Int32. From 8.0 also BF16 → FP32 and FP64 → FP64 | this PR, through LLVM's intrinsics | RTX PRO 6000: 196, RTX 4060 Laptop: 278, and CUDA.jl's CI target at v6.6.0 |
 | NVIDIA B200 (SM100a/f) | `tcgen05.mma`, per workgroup | FP16 → FP32, output tiles of 64×64, 128×128 and 128×256 | this PR, as PTX text | B200: 289 |
-| NVIDIA Hopper (SM90a) | `wgmma.mma_async`, per 128-thread warpgroup | FP16 → FP32, 64×N×16 with N from 8 to 256 in steps of 8 | this PR, as PTX text | H200: 300 |
+| NVIDIA Hopper (SM90a) | `wgmma.mma_async`, per 128-thread warpgroup | FP16 → FP32, 64×N×16 with N from 8 to 256 in steps of 8 | this PR, as PTX text | H100 NVL, H100 SXM, H200: 300 each |
 | Intel Max 1550 (Xe-HPC) | `dpas`, per 16-lane sub-group | FP16 → FP32, 8×16×16 | [oneAPI.jl#815](https://github.com/JuliaGPU/oneAPI.jl/pull/815), merged | Max 1550: 137 |
 | AMD Instinct MI200, MI300, MI350 | MFMA, per 64-lane wavefront | FP16 and BF16 → FP32 at 16×16×16, FP32 at 16×16×4 | [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284), merged | MI210, MI250, MI300X, MI350X: 146 each, and AMDGPU.jl's ROCm CI target |
 | AMD RDNA 3 | WMMA, per 32-lane wave | FP16 and BF16 → FP32 at 16×16×16 | AMDGPU.jl | not run |
@@ -114,7 +114,7 @@ Shapes are M×N×K of one instruction. Devices that are not listed run in softwa
 | CPU (PoCL) | software | – | – | 127 |
 
 The public kernel's assembly shows the instruction on every device that ran: `mma.sync` on RTX PRO,
-RTX 4060 and H100 NVL, `wgmma.mma_async` on H200, `tcgen05.mma` on B200, `dpas.8x8` on Max 1550 and `v_mfma_` for FP16, BF16 and FP32 on the AMD GPUs.
+RTX 4060, `wgmma.mma_async` on H100 NVL, H100 SXM and H200, `tcgen05.mma` on B200, `dpas.8x8` on Max 1550 and `v_mfma_` for FP16, BF16 and FP32 on the AMD GPUs.
 [Hardware handoff](brief_hardware_agents.md)
 
 - **What the suite covers.** Seeded C, clipped edges, all eight placements of A, B and C in global
@@ -124,7 +124,12 @@ RTX 4060 and H100 NVL, `wgmma.mma_async` on H200, `tcgen05.mma` on B200, `dpas.8
   to format. On `er/tensorcores_intel_ki05` with #990 merged, 2,997 passed on Julia 1.13.4 and the
   docs build passed on Julia 1.13.3.
 - **Exact results.** On Max 1550, 1,650 combinations of workgroup, tile, factor and step matched
-  the CPU at 512², 1024², 1031², 2048² and 4096². On the RTX 4060, 373 did at 300², 512² and 4096². On B200, per-element counters confirmed one read
+  the CPU at 512², 1024², 1031², 2048² and 4096². On the RTX 4060, 373 did at 300², 512² and 4096².
+  On H100 NVL and H200, 2,594 and 2,589 of the
+  2,790 combinations of the full sweep at 512² and 4096² matched, and none gave a wrong result.
+  128 on each, 256×256 tiles with 512 or 1,024 work-items, failed in `ptxas` and now use
+  `mma.sync`, which matched on an H100 SXM. The rest stopped after 15 minutes of compiling, all
+  but one with 64 work-items. On B200, per-element counters confirmed one read
   and one write of C across 16 user-selected panels, and no access for an empty K. PoCL's software
   selection matched the scalar reference on 676 type pairs. On MI210, MI250, MI300X and MI350X, every
   launch of a 1,140-combination sweep at 512² and 4096² compiled within 15 minutes and matched.
@@ -173,17 +178,15 @@ FP16 tensor peak.
 <tr><td>4096×4096</td><td align="right">386.7</td><td align="right">10,075.5</td><td align="right">492.3</td><td align="right">27.2</td><td align="right">8.3</td><td align="right">21.4</td></tr>
 <tr><td rowspan="2">MI350X</td><td rowspan="2" align="right">144.2</td><td rowspan="2" align="right">2,300</td><td>512×512</td><td align="right">25.7</td><td align="right">34.9</td><td align="right">26.6</td><td align="right">0.45</td><td align="right">5.3</td><td align="right">0.44</td></tr>
 <tr><td>4096×4096</td><td align="right">176.9</td><td align="right">9,685.3</td><td align="right">438.3</td><td align="right">33.8</td><td align="right">9.8</td><td align="right">13.6</td></tr>
-<tr><td rowspan="2">H100 NVL</td><td rowspan="2" align="right">60</td><td rowspan="2" align="right">835.5</td><td>512×512</td><td align="right">24.3</td><td align="right">62.7</td><td align="right">35.5</td><td align="right">1.3</td><td align="right">7.1</td><td align="right">0.90</td></tr>
-<tr><td>4096×4096</td><td align="right">301.3</td><td align="right">24,227.2</td><td align="right">2,133.9</td><td align="right">54.6</td><td align="right">9.5</td><td align="right">7.7</td></tr>
-<tr><td rowspan="2">H200</td><td rowspan="2" align="right">67</td><td rowspan="2" align="right">989.5</td><td>512×512</td><td align="right">37.6</td><td align="right">57.0</td><td align="right">34.8</td><td align="right">0.72</td><td align="right">7.0</td><td align="right">0.78</td></tr>
-<tr><td>4096×4096</td><td align="right">263.4</td><td align="right">22,197.4</td><td align="right">1,027.8</td><td align="right">52.7</td><td align="right">9.2</td><td align="right">13.5</td></tr>
+<tr><td rowspan="2">H100 NVL</td><td rowspan="2" align="right">60</td><td rowspan="2" align="right">835.5</td><td>512×512</td><td align="right">24.6</td><td align="right">64.3</td><td align="right">26.2</td><td align="right">1.3</td><td align="right">7.0</td><td align="right">1.2</td></tr>
+<tr><td>4096×4096</td><td align="right">308.5</td><td align="right">24,246.6</td><td align="right">1,060.6</td><td align="right">53.3</td><td align="right">9.4</td><td align="right">15.5</td></tr>
+<tr><td rowspan="2">H200</td><td rowspan="2" align="right">67</td><td rowspan="2" align="right">989.5</td><td>512×512</td><td align="right">34.3</td><td align="right">58.6</td><td align="right">25.1</td><td align="right">0.79</td><td align="right">6.8</td><td align="right">1.1</td></tr>
+<tr><td>4096×4096</td><td align="right">409.1</td><td align="right">21,868.5</td><td align="right">954.2</td><td align="right">34.0</td><td align="right">9.4</td><td align="right">14.6</td></tr>
 </table>
 
 - **Above the FP32 peak.** At 4096² the tensor kernel reaches 228 TFLOP/s on B200,
   60.61 TFLOP/s on Max 1550 and 19.1 TFLOP/s on the RTX 4060 Laptop, where the FP32 peaks are 75,
   26.2 and 16.0 TFLOP/s. The AMD GPUs reach 1.7 to 3.2 times their FP32 peak.
-- **Hopper.** The H100 NVL row is `mma.sync` at `05bf345`. The H200 row is `wgmma`, which this
-  tree selects on Hopper; on the same H200 `mma.sync` takes twice as long at 4096².
 - **rocBLAS is faster.** With the same FP16 inputs, rocBLAS takes about two thirds of the tensor
   kernel's time at 4096² on MI210 and MI250, four fifths on MI300X and two fifths on MI350X. At 512²
   it is 1.5 times as fast on MI210 and MI250, and within 10% on MI300X and MI350X.
@@ -223,14 +226,14 @@ A factor counts native fragments: 16×8 outputs on NVIDIA, 8×32 on Max 1550 and
 | GPU | Matrix | `workgroupsize` | `tile` | `factor` |
 | --- | --- | --- | --- | --- |
 | RTX PRO 6000 Server, B200 | 512² | `(16, 16)` | `(64, 64)` | `(2, 2)` |
-| RTX PRO 6000 Server, B200, H200 | 4096² | `(16, 16)` | `(128, 256)` | `(4, 8)` |
+| RTX PRO 6000 Server, B200 | 4096² | `(16, 16)` | `(128, 256)` | `(4, 8)` |
 | RTX 4060 Laptop | 512² | `(8, 8)` | `(64, 64)` | `(4, 4)` |
 | RTX 4060 Laptop | 4096² | `(8, 8)` | `(128, 64)` | `(4, 2)` |
 | Max 1550 | 512² | `(32, 16)` | `(64, 64)` | `(1, 1)` |
 | Max 1550 | 4096² | `(16, 16)` | `(128, 256)` | `(4, 4)` |
-| H100 NVL | 512² | `(8, 8)` | `(32, 32)` | `(2, 2)` |
-| H100 NVL | 4096² | `(8, 8)` | `(128, 64)` | `(4, 8)` |
-| H200 | 512² | `(16, 16)` | `(64, 32)` | `(2, 2)` |
+| H100 NVL, H200 | 512² | `(16, 16)` | `(64, 32)` | `(4, 4)` |
+| H100 NVL | 4096² | `(16, 16)` | `(128, 256)` | `(8, 2)` |
+| H200 | 4096² | `(16, 16)` | `(128, 256)` | `(4, 2)` |
 | MI210 | 512² | `(8, 8)` | `(32, 32)` | `(1, 1)` |
 | MI250 | 512² | `(8, 8)` | `(32, 32)` | `(2, 1)` |
 | MI300X, MI350X | 512² | `(16, 16)` | `(32, 32)` | `(2, 1)` |
@@ -239,9 +242,10 @@ A factor counts native fragments: 16×8 outputs on NVIDIA, 8×32 on Max 1550 and
 | MI350X | 4096² | `(8, 8)` | `(128, 128)` | `(4, 2)` |
 
 The first two rows ran with `step` 128 for 64×64 and 64 for 128×256 on the native paths of B200
-and Hopper, and 32 below 2048² and 16 from 2048² on register instructions. H100 NVL used `step = 64`
-at 512² and 16 at 4096², H200 128 at 512² and 64 at 4096², RTX 4060 32 at 512² and 16 at 4096², and
-Max 1550 32 at both. The AMD GPUs used 64 at 512², and at 4096² MI300X used 64 and the others 32.
+and Hopper, and 32 below 2048² and 16 from 2048² on register instructions. H100 NVL and H200 used `step = 128`
+at 512² and 64 at 4096², RTX 4060 32 at 512² and 16 at 4096², and
+Max 1550 32 at both. The AMD GPUs used 64 at 512², and at 4096² MI300X used 64 and the others 32. `wgmma`
+ignores the factor.
 
 **Software.**
 
@@ -250,8 +254,8 @@ Max 1550 32 at both. The AMD GPUs used 64 at 512², and at 4096² MI300X used 64
 | RTX PRO 6000 Server | Julia 1.13.3, CUDACore 6.6.0, driver 620.70.06, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_120a` | 0.4 | `er/tensorcores`, 2026-12-19, faster of two runs |
 | RTX 4060 Laptop | Julia 1.13.3, CUDACore 6.6.0, driver 616.56 on Windows 11, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_89` | 0.4 | `b67bb3d`, 2026-12-23, faster of two runs, tensor kernel the fastest launch of the sweep |
 | B200 | Julia 1.13.3, CUDACore 6.6.0, driver 620.70.06, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_100a` | 0.4 | `er/tensorcores`, 2026-12-19, faster of two runs |
-| H100 NVL | Julia 1.13.4, CUDACore 6.6.0 (CUDA.jl `main` at `bce7f65`), driver 620.70.10, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_90a` | 0.4 | `05bf345`, 2026-12-20, vendor and previous KA the fastest of three runs, tensor kernel the fastest launch of the sweep |
-| H200 | Julia 1.13.4, CUDACore 6.6.0 (CUDA.jl `main` at `bce7f65`), driver 620.70.10, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_90a` | 0.4 | `05bf345` with `wgmma`, 2026-12-20, vendor and previous KA the fastest of four runs, tensor kernel the fastest launch of the sweep |
+| H100 NVL | Julia 1.13.4, CUDACore 6.6.0 (CUDA.jl `main` at `bce7f65`), driver 620.70.10, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_90a` | 0.4 | `b67bb3d`, 2026-12-24, vendor and previous KA the faster of two runs, tensor kernel the fastest launch of the sweep |
+| H200 | Julia 1.13.4, CUDACore 6.6.0 (CUDA.jl `main` at `bce7f65`), driver 620.70.10, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_90a` | 0.4 | `b67bb3d`, 2026-12-25, vendor and previous KA the faster of two runs, tensor kernel the fastest launch of the sweep |
 | Max 1550, one stack | Julia 1.13.3, oneAPI.jl `main` at `7638c9a` with the [edit and the register-file option](#dependencies), oneMKL 2026.2.0, Intel compute runtime 25.18.33578 | 0.4 | `er/tensorcores`, vendor and previous KA 2026-12-20, faster of two runs, tensor kernel 2026-12-23, the fastest launch of the sweep |
 | MI210, MI250, MI300X, MI350X | Julia 1.13.4, AMDGPU.jl `main` at `96c2802`, ROCm 10.2.1, rocBLAS 5.8.0 | 0.4 | vendor and previous KA `0352e30`, 2026-12-24, the faster of two runs; tensor kernel `96bde4a`, 2026-12-26, the fastest launch of the sweep |
 
@@ -305,11 +309,10 @@ per Xe-core times 64 Xe-cores and 1.6 GHz. One MI250 die is half the card. The R
 - **This tree.** The Max 1550, the RTX 4060, the four AMD GPUs and the Hopper GPUs have run the branch rebased
   onto `main` and without #990. The RTX PRO and B200 results are from before the rebase. The
   docs build has not run on it either.
-- **Re-runs.** Of the NVIDIA GPUs, only the RTX 4060 has run the reads without bounds checks and
-  the Max 1550's changes to them and to the example's K loop. The unit grid and the example's
+- **Re-runs.** Of the NVIDIA GPUs, the RTX 4060, H100 NVL and H200 have run the reads without
+  bounds checks and the Max 1550's changes to them and to the example's K loop. The unit grid and the example's
   load-then-multiply steps have run only on the RTX PRO and B200. The NVIDIA, AMD and Max 1550
   GPUs will re-run the suite, and their timings with a full parameter sweep.
-- **`wgmma` on an H100.** Only the H200 has run it. The H100s ran `mma.sync`.
 - **KernelInterface 0.5.** NVIDIA has run only on 0.4.
 - **Max 1550 CI target.** It fails oneAPI.jl's own check that another sub-group width throws,
   which the oneAPI.jl edit removes, and KA's private "in-place" test, which oneAPI.jl skips only
