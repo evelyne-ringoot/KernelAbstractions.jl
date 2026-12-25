@@ -9,15 +9,13 @@ include(joinpath(dirname(pathof(KernelAbstractions)), "../examples/utils.jl"))
 
 tile_shape(width::Integer) = (width, width)
 tile_shape(shape::Tuple) = shape
-matmul_tile(m, n, k) = min(m, n, k) >= 4096 ? (128, 256) : (64, 64)
-tile_factor(tile) = tile_shape(tile) == (128, 256) ? (4, 8) : (2, 2)
 @inline tile_axis(X, d, g, w) = (firstindex(X, d) + (g - 1) * w):min(firstindex(X, d) + g * w - 1, lastindex(X, d))
 # A whole step has the constant length w, so the checks of its loads move out of the K loop.
 @inline step_axis(X, d, g, w) = range(firstindex(X, d) + (g - 1) * w; length = w)
 
 # The workgroup chooses one output rectangle and the matching rows of A and columns of B.
 # It puts C in once, then Step columns of A and rows of B at a time, and stores C back.
-@kernel function optimized_muladd!(C, @Const(A), @Const(B), ::Val{Step}, ::Val{Tile} = Val(64), ::Val{Factor} = Val(tile_factor(Tile))) where {Step, Tile, Factor}
+@kernel function optimized_muladd!(C, @Const(A), @Const(B), ::Val{Step}, ::Val{Tile}, ::Val{Factor}) where {Step, Tile, Factor}
     a, b, c = @mxumem (eltype(A), eltype(C)) (tile_shape(Tile)..., Step) factor = Factor
     @uniform begin
         # Testing the step count shows the compiler that the loop runs, so it keeps one copy of C.
@@ -61,18 +59,15 @@ end
 """
     optimized_matmul!(backend, C, A, B; step, workgroupsize, tile, factor)
 
-Accumulate A * B into C with a 16×16 workgroup. The 64×64 output tile groups register
-instructions with `factor=(2,2)`. When M, N and K all reach 4096, the default is a 128×256
-tile with `factor=(4,8)`. `step` sets how much of A and B one load holds: `step` columns of
-A and rows of B. The caller chooses it and can set the workgroup size, tile and factor. The kernel
-takes each of them as a `Val` type parameter, so a tuner can search over them.
+Accumulate A * B into C. Each workgroup of `workgroupsize` computes one `tile` of C, an
+integer or `(m, n)`, and groups register instructions per cooperating unit by `factor`.
+`step` sets how much of A and B one load holds: `step` columns of A and rows of B. All four
+are required. The kernel takes each of them as a `Val` type parameter, so a tuner can search
+over them.
 """
 function optimized_matmul!(
         backend, C, A, B;
-        step,
-        workgroupsize = (16, 16),
-        tile = matmul_tile(size(C)..., size(A, 2)),
-        factor = tile_factor(tile)
+        step, workgroupsize, tile, factor
     )
     size(A, 2) == size(B, 1) && size(C) == (size(A, 1), size(B, 2)) ||
         throw(DimensionMismatch("expected C[M,N], A[M,K] and B[K,N]"))
@@ -87,6 +82,6 @@ A = KernelAbstractions.ones(backend, Float16, 67, 257)
 B = KernelAbstractions.ones(backend, Float16, 257, 65)
 seed = reshape(Float32.(1:(67 * 65)), 67, 65)
 C = copyto!(KernelAbstractions.allocate(backend, Float32, size(seed)...), seed)
-optimized_matmul!(backend, C, A, B; step = 8)
+optimized_matmul!(backend, C, A, B; step = 8, workgroupsize = (16, 16), tile = (64, 64), factor = (2, 2))
 synchronize(backend)
 @test Array(C) == seed .+ 257.0f0

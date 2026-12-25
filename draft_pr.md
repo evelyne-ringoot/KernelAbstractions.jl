@@ -210,14 +210,14 @@ FP16 tensor peak.
   [Tensor kernel](examples/tensor_matmul_optimized.jl) · [Previous KA kernel](examples/performant_matmul.jl) · [Benchmark](examples/tensor_matmul_benchmark.jl)
 - **Devices.** One Level Zero device is one of the Max 1550's two stacks. One MI250 device is one
   of the card's two dies.
-- **Reproduce.** On NVIDIA, `julia --project=<env> examples/tensor_matmul_benchmark.jl dense`.
+- **Reproduce.** On NVIDIA, `julia --project=<env> examples/tensor_matmul_benchmark.jl dense n workgroupsize tile factor step`,
+  with a row of the launch table, e.g. `dense 4096 16,16 128,256 4,8 16`.
   That mode calls cuBLAS, so on Intel and AMD the same procedure ran with `oneArray` and
   `ROCArray` inputs.
 
 **Launch parameters.** They are keywords of the example, as in
-`optimized_matmul!(backend, C, A, B; step = 32, workgroupsize = (16, 16), tile = (128, 128), factor = (4, 2))`.
-The benchmark picks `step` from the selected instruction: on the native paths of B200 and Hopper
-128 for 64×64 and 64 for 128×256, on register instructions 32 below 2048² and 16 from 2048².
+`optimized_matmul!(backend, C, A, B; step = 32, workgroupsize = (16, 16), tile = (128, 128), factor = (4, 2))`,
+and all four are required.
 A factor counts native fragments: 16×8 outputs on NVIDIA, 8×32 on Max 1550 and 16×16 on AMD.
 
 | GPU | Matrix | `workgroupsize` | `tile` | `factor` |
@@ -239,8 +239,9 @@ A factor counts native fragments: 16×8 outputs on NVIDIA, 8×32 on Max 1550 and
 | MI300X | 4096² | `(8, 8)` | `(128, 128)` | `(8, 1)` |
 | MI350X | 4096² | `(16, 16)` | `(256, 256)` | `(8, 4)` |
 
-The first two rows are the example's tile and factor defaults. H100 NVL used `step = 64` at 512²
-and 16 at 4096², H200 128 at 512² and 64 at 4096², RTX 4060 32 at 512² and 16 at 4096², and
+The first two rows ran with `step` 128 for 64×64 and 64 for 128×256 on the native paths of B200
+and Hopper, and 32 below 2048² and 16 from 2048² on register instructions. H100 NVL used `step = 64`
+at 512² and 16 at 4096², H200 128 at 512² and 64 at 4096², RTX 4060 32 at 512² and 16 at 4096², and
 Max 1550 32 at both. At 512² MI210 and MI350X used 64 and MI250 and MI300X 32. The AMD GPUs used
 16 at 4096².
 

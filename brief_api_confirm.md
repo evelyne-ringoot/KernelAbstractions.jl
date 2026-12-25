@@ -17,8 +17,10 @@ current API: record this revision's numbers, not comparisons with older revision
 
 ## Run
 1. **The MXU suite** and your CI target, as in your brief.
-2. **The dense benchmark** on `er/tensorcores` and on `2a00ef8`, the revision before these
-   changes, on the same node, each in its own process. Repeat both once in reverse order. On AMD,
+2. **The dense benchmark** on `er/tensorcores` with the fastest parameters of the sweep (step 3)
+   for each size, and `optimized_matmul!` with the same parameters on `2a00ef8`, the revision
+   before these changes, on the same node, each in its own process. The benchmark has no default
+   parameters. Repeat both once in reverse order. On AMD,
    run `dense` mode's procedure with `ROCArray` inputs and rocBLAS, as the draft's Method says.
 3. **A full parameter sweep on `er/tensorcores`** at 512² and 4096², through
    `optimized_matmul!(backend, C, A, B; step, workgroupsize, tile, factor)`: every `workgroupsize`
@@ -39,5 +41,4 @@ current API: record this revision's numbers, not comparisons with older revision
   the benchmark.
 - Every size where `er/tensorcores` is over 10% slower than `2a00ef8`, with its generated code,
   to the user and not into the draft. Differences under 10% are noise.
-- The fastest step per size. If it differs from `matmul_step`, give the change.
 - Any wrong result, with its input and first differing coordinate.

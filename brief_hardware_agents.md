@@ -107,15 +107,19 @@ same environment. A zero throughput entry means its numerical check failed.
 
 ```bash
 julia -e 'using Pkg; check=abspath(".buildkite/check_sources.jl"); Pkg.test("AMDGPU"; test_fn=() -> include(check), test_args=["kernelabstractions","kernelinterface"])'
-julia examples/tensor_matmul_benchmark.jl 'using AMDGPU; AMDGPU.ROCBackend()' 4096
+julia examples/tensor_matmul_benchmark.jl 'using AMDGPU; AMDGPU.ROCBackend()' 4096 16,16 128,256 4,8 16
 ```
+
+The benchmark requires `n workgroupsize tile factor step`. Pass your sweep's fastest parameters
+for the size (see the [confirmation brief](brief_api_confirm.md)), not the example above.
 
 ## NVIDIA
 
 Follow the CUDA CI recipe and add cuBLAS. Precompile on a node with the NVIDIA driver, because
 CUDA.jl selects its toolkit then. Run the suite with `import CUDACore` and
 `workgroup_mxu_tests(CUDACore.CUDABackend, CUDACore.CuArray)`, then
-`julia examples/tensor_matmul_benchmark.jl dense`. On `sm_90a` the suite expects `wgmma` for
+`julia examples/tensor_matmul_benchmark.jl dense n workgroupsize tile factor step` with your sweep's
+fastest parameters for each size. On `sm_90a` the suite expects `wgmma` for
 whole-workgroup FP16 tiles; only an H200 has run it. [CI setup](.buildkite/pipeline.yml)
 
 ## Register warning on NVIDIA and Max 1550
@@ -156,7 +160,7 @@ on CUDA.jl and oneAPI.jl. Run the suite and the fastest launches of the
 
   ```julia
   @inline mxu_operand(cfg::$cfg, ::Val{:b}, lane) = MXURegisterLayout($TA, $R, KernelAbstractions.MXUColumn(reverse ∘ mxu_operand(cfg, Val(:a), lane).position))
-  KernelAbstractions.mxu_dense(X::AMDGPU.ROCDeviceMatrix{T}) where {T} = KernelAbstractions.MXUDense(pointer(X), sizeof(T) * size(X, 1), size(X))
+  KernelAbstractions.mxu_dense(X::AMDGPU.ROCDeviceArray{T, 2}) where {T} = KernelAbstractions.MXUDense(pointer(X), sizeof(T) * size(X, 1), size(X))
   ```
 
   Only FP32 MFMA, whose register is one `Float32`, then reads vectors. `mxu_words` splits an
