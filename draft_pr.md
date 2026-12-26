@@ -90,7 +90,8 @@ product, such as `(64,64,64)`. The backend covers it with its own instructions, 
 - **Max 1550.** A lane holds its column of A, B and C, and KA's 32-lane unit is two sub-groups
   that share A. The kernel requests the 16 lanes of `dpas` as a compiler option, which needs one
   of two changes outside this branch, and 256 registers per thread for workgroups of up to 512
-  work-items where oneAPI.jl offers them. [Intel source](ext/oneAPIExt.jl) · [Dependencies](#dependencies)
+  work-items, which needs oneAPI.jl#847. Of the shapes oneAPI.jl reports, which oneAPI.jl#848 extends
+  to 1, 2 and 4 rows, it uses the 8-row one. [Intel source](ext/oneAPIExt.jl) · [Dependencies](#dependencies)
 - **AMD.** A lane holds four consecutive rows of one column of C, and one layout serves the
   rows of A and the columns of B. The adapter is a five-row table of instruction family, types,
   K and register type, shared by MFMA and RDNA 3's WMMA. [AMD source](ext/AMDGPUExt.jl)
@@ -257,7 +258,7 @@ ignores the factor.
 | B200 | Julia 1.13.3, CUDACore 6.6.0, driver 620.70.06, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_100a` | 0.4 | `er/tensorcores`, 2026-12-19, faster of two runs |
 | H100 NVL | Julia 1.13.4, CUDACore 6.6.0 (CUDA.jl `main` at `bce7f65`), driver 620.70.10, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_90a` | 0.4 | `b67bb3d`, 2026-12-24, vendor and previous KA the faster of two runs, tensor kernel the fastest launch of the sweep |
 | H200 | Julia 1.13.4, CUDACore 6.6.0 (CUDA.jl `main` at `bce7f65`), driver 620.70.10, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_90a` | 0.4 | `b67bb3d`, 2026-12-26, each kernel timed alone: vendor and previous KA the faster of two runs, tensor kernel the fastest of the sweep's five fastest launches |
-| Max 1550, one stack | Julia 1.13.3, oneAPI.jl `main` at `7638c9a` with the [edit and the register-file option](#dependencies), oneMKL 2026.2.0, Intel compute runtime 25.18.33578 | 0.4 | `er/tensorcores`, vendor and previous KA 2026-12-20, faster of two runs, tensor kernel 2026-12-23, the fastest launch of the sweep |
+| Max 1550, one stack | Julia 1.13.3, oneAPI.jl `main` at `7638c9a` with the [edit and the register-file option](#dependencies), oneMKL 2026.2.0, Intel compute runtime 25.18.33578 | 0.4 | `er/tensorcores`, vendor and previous KA 2026-12-20, faster of two runs, tensor kernel 2026-12-23, the fastest launch of the sweep; suite and examples 2026-12-25 on `b67bb3d` with both oneAPI.jl PRs, see [Dependencies](#dependencies) |
 | MI210, MI250, MI300X, MI350X | Julia 1.13.4, AMDGPU.jl `main` at `96c2802`, ROCm 10.2.1, rocBLAS 5.8.0 | 0.4 | vendor and previous KA `0352e30`, 2026-12-24, the faster of two runs; tensor kernel `96bde4a`, 2026-12-26, the fastest launch of the sweep |
 
 [Dependencies](#dependencies)
@@ -318,8 +319,11 @@ per Xe-core times 64 Xe-cores and 1.6 GHz. One MI250 die is half the card. The R
 - **Max 1550 CI target.** It fails oneAPI.jl's own check that another sub-group width throws,
   which the oneAPI.jl edit removes, and KA's private "in-place" test, which oneAPI.jl skips only
   on the LTS driver while the system IGC is 2.11. Neither involves the MXU code.
-- **Rare wrong result on the Max 1550.** Twice, on two c552 nodes, one `dpas` result was lost from
-  an accumulator. It has not happened again in about 87,000 launches on c551 nodes and is set aside
+- **Rare wrong result on the Max 1550.** About 1 in 60,000 launches of the 128-register kernel loses
+  one `dpas` result from an accumulator: 6 times, all on c552 nodes (5 on c552-001 in 296,000
+  launches), always one row of 8 lanes late in the K loop, with and without IGC's LdStCombine pass.
+  None in 64,000 launches on c551-009, which at this rate is not a significant difference. A kernel
+  with the same footprint written with oneAPI.jl alone never failed in 792,000 launches. Set aside
   for now.
 - **RDNA 3.** Compiled for gfx1100, never run.
 - **Terms.** A terminology pass is pending: code, docs and messages use several words for the
@@ -350,9 +354,17 @@ on 0.4 and moves to 0.5 by a rebase once #990 merges. It needs:
 | `dpas`: [oneAPI.jl#815](https://github.com/JuliaGPU/oneAPI.jl/pull/815) | merged, not released | `main` at `7638c9a` |
 | MFMA: [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284) | merged, not released | `main` at `96c2802` |
 | 16-lane kernels on Max 1550: an edit of oneAPI.jl, or KernelInterface 0.5 | declined upstream, or open | both ran, see below |
-| 256 registers per thread on Max 1550, 128 without: a `register_file` option in oneAPI.jl | [oneAPI.jl#847](https://github.com/JuliaGPU/oneAPI.jl/pull/847), open | the edit plus the option on `7638c9a` |
+| 256 registers per thread on Max 1550: a `register_file` option in oneAPI.jl | [oneAPI.jl#847](https://github.com/JuliaGPU/oneAPI.jl/pull/847), approved, not merged | suite: `4b1ee71` with the edit and `0e13bb2` cherry-picked; timings: the edit plus the option on `7638c9a` |
+| The 8-row shape from oneAPI.jl's shape query, which also reports 1, 2 and 4 rows and more types with [oneAPI.jl#848](https://github.com/JuliaGPU/oneAPI.jl/pull/848) | approved, not merged | `4b1ee71` with the edit and `f7e8fa1` cherry-picked |
 
-- **Why Intel needs more.** `dpas` needs a kernel compiled for 16 lanes, which line 40 of the
+- **Max 1550 with both PRs.** The branch passes `register_file = :large`, so it requires #847, and
+  it takes only the 8-row shape, which #848's query reports among others. Both PRs are on oneAPI.jl
+  `main`, which needs KernelInterface 0.5, so for 0.4 they are cherry-picked onto `4b1ee71`, the
+  last 0.4 commit, after the edit below. On 2026-12-25, with KA at `b67bb3d` and this change, before
+  the unit grid, the query returned the 8-, 4-, 2- and 1-row shapes and `mxu_shapes` kept `((8, 32, 16),)`; oneAPI.jl's matrix tests passed 267 of 267, the
+  suite 137 of 137, and the three examples ran. The timings are from `7638c9a` with the edit and
+  the option.
+- **Why Intel needs more.** `dpas` needs a kernel compiled for 16 lanes, which line 44 of the
   [Intel source](ext/oneAPIExt.jl) requests. On KernelInterface 0.4, oneAPI.jl compiles every
   KernelInterface kernel for 32 lanes on Max 1550 and throws an `ArgumentError` for another width.
   Either change below lifts that.
@@ -382,7 +394,7 @@ on 0.4 and moves to 0.5 by a rebase once #990 merges. It needs:
   width = KI.supports_subgroups(backend) ? KI.sub_group_size(backend) : 32
   width = first((KI.sub_group_sizes(backend)..., 32))      # becomes
 
-  # ext/oneAPIExt.jl, line 22: the 32-lane unit stays
+  # ext/oneAPIExt.jl, line 23: the 32-lane unit stays
   map(s -> (s[1], KI.sub_group_size(b), s[3]), shapes())
   map(s -> (s[1], first(KI.sub_group_sizes(b)), s[3]), shapes())   # becomes
   ```
@@ -471,9 +483,10 @@ on 0.4 and moves to 0.5 by a rebase once #990 merges. It needs:
   of AMDGPU.jl wraps 19 dense MFMA instructions, each run on hardware. Neither AMDGPU.jl nor
   this PR has them yet.
   [Fork branch](https://github.com/evelyne-ringoot/AMDGPU.jl/tree/er/mfma-cdna-extensions) · [AMDGPU.jl#1313](https://github.com/JuliaGPU/AMDGPU.jl/pull/1313)
-- **Intel XMX.** The adapter calls FP16 → FP32 `dpas`. [oneAPI.jl#848](https://github.com/JuliaGPU/oneAPI.jl/pull/848) (open) wraps all 36
-  dense Xe-HPC forms (FP16, BF16, 8-bit integers and TF32, at 1, 2, 4 or 8 rows), each run on a Max 1550.
-  This PR doesn't register them yet. 8-lane Arc devices, unaligned vector loads, vector C
+- **Intel XMX.** The adapter calls FP16 → FP32 `dpas` at 8 rows. [oneAPI.jl#848](https://github.com/JuliaGPU/oneAPI.jl/pull/848) (approved)
+  wraps FP16 and BF16 into FP32 or the input type and same-sign 8-bit integers into Int32, at 1, 2, 4
+  or 8 rows, and its shape query reports them. This PR doesn't register them yet. TF32 and mixed-sign
+  8-bit, dropped from #848, need a stepping check and a query with two input types. 8-lane Arc devices, unaligned vector loads, vector C
   transfers and OpenCL remain.
   [Operand layout](https://registry.khronos.org/OpenCL/extensions/intel/cl_intel_subgroup_matrix_multiply_accumulate.html) · [SPIR-V instruction](https://github.khronos.org/SPIRV-Registry/extensions/INTEL/SPV_INTEL_subgroup_matrix_multiply_accumulate.html)
 - **Metal.** Software today. Metal.jl has merged the operands an adapter needs.
@@ -543,8 +556,8 @@ the Intel forms not in oneAPI.jl#848, were read from vendor documentation, LLVM 
 | NVIDIA | `tcgen05.mma` FP16 → FP32 | Blackwell data center | missing | registered, as inline PTX |
 | NVIDIA | `tcgen05.mma` BF16, TF32, FP8/FP6/FP4, 8-bit, block scaling, sparse | Blackwell data center | missing | not registered |
 | Intel | `dpas` FP16 → FP32 at 8×16×16 | Xe-HPC | oneAPI.jl#815 | registered |
-| Intel | `dpas` FP16 → FP32 at 1, 2 or 4 rows, FP16 → FP16 | Xe-HPC and later | missing; wrapped for Xe-HPC in [oneAPI.jl#848](https://github.com/JuliaGPU/oneAPI.jl/pull/848), open, each run on a Max 1550 | not registered, [future work](#future-extensions) |
-| Intel | `dpas` BF16, 8-bit and 4-bit integers, TF32 | Xe-HPG without TF32, Xe-HPC and later | missing; BF16, 8-bit and TF32 wrapped for Xe-HPC in [oneAPI.jl#848](https://github.com/JuliaGPU/oneAPI.jl/pull/848), open, each run on a Max 1550 | not registered, [future work](#future-extensions) |
+| Intel | `dpas` FP16 → FP32 at 1, 2 or 4 rows, FP16 → FP16 | Xe-HPC and later | missing; wrapped for Xe-HPC in [oneAPI.jl#848](https://github.com/JuliaGPU/oneAPI.jl/pull/848), approved | not registered, [future work](#future-extensions) |
+| Intel | `dpas` BF16, 8-bit and 4-bit integers, TF32 | Xe-HPG without TF32, Xe-HPC and later | missing; BF16 and same-sign 8-bit wrapped for Xe-HPC in [oneAPI.jl#848](https://github.com/JuliaGPU/oneAPI.jl/pull/848), approved | not registered, [future work](#future-extensions) |
 | Intel | every `dpas` form on Arc A-series (8 lanes) and on Xe2, Xe3 (16 lanes) | Xe-HPG, Xe2, Xe3 | missing: the shape query admits Xe-HPC only | not registered |
 | Intel | `dpas` FP8 and FP4, block-scaled `bdpas` | Xe3P | missing: device NA, datatype NA | not registered |
 | Intel | `dpasw` | Xe-HPG | missing: device NA, SPIR-V missing | not registered |

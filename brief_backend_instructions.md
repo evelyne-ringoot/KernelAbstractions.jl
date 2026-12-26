@@ -123,9 +123,11 @@ Notes on the table (for the agent implementing this):
 
 ## Intel: oneAPI.jl
 
-**Done for Xe-HPC** in [oneAPI.jl#848](https://github.com/JuliaGPU/oneAPI.jl/pull/848) (open):
-all 36 dense forms, 200/200 device tests on a Max 1550 with both drivers (2026-12-23). The rows below
-marked `add` are on it; the others remain.
+**Mostly done for Xe-HPC** in [oneAPI.jl#848](https://github.com/JuliaGPU/oneAPI.jl/pull/848), approved
+2026-12-24: the FP16, BF16 and same-sign S8 and U8 rows marked `add` below, at 1, 2, 4 or 8 rows, also
+reported by `subgroup_matrix_shapes`. The maintainer dropped TF32, which needs a PVC-XT B0 to C0 check,
+and the mixed-sign 8-bit pairings, which the query's single input type can't describe; those two `add`
+rows remain. The reworked PR has not run here; the earlier version passed 200/200 on a Max 1550.
 
 Base on oneAPI.jl `main`, which has #815 since `e6b6aa9` and is on KernelInterface 0.5 since
 `ea6c6e5`, which KA's branch is not: for step 3, compare the old call's generated code instead. SPIR-V has one instruction: M is
