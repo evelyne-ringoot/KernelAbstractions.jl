@@ -146,10 +146,10 @@ end
 
 # The columns N of wgmma's m64nNk16 shapes for FP16 → FP32.
 const SM90_COLUMNS = 8:8:256
-# Each thread's share of a block's registers, at most the 255 a thread can address, less the 32
+# Each thread's share of a block's registers, at most what a thread can address, less the 32
 # that ptxas needed besides a wgmma piece's accumulators on an H100.
-KA.mxu_registers(::CUDABackend, threads) =
-    min(255, CUDACore.attribute(CUDACore.device(), CUDACore.DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_BLOCK) ÷ threads) - 32
+KA.mxu_accumulator_registers(b::CUDABackend, threads) =
+    min(KA.mxu_registers(b), CUDACore.attribute(CUDACore.device(), CUDACore.DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_BLOCK) ÷ threads) - 32
 
 # Each warpgroup holds one piece, of the narrowest wgmma that fits, and shares the FP16 panels as
 # on SM100. Otherwise the tile uses mma.sync.
