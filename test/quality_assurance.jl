@@ -147,6 +147,9 @@ function quality_assurance_testsuite()
             KernelAbstractions;
             stale_deps = (; ignore = [:Enzyme, :EnzymeCore]),
             deps_compat = (; ignore = [:Enzyme, :EnzymeCore]),
+            # `@late_inline` redefines `GPUCompiler.optimize!` for GPU targets until GPUCompiler has
+            # a hook (src/gpucompiler_ext.jl).
+            piracies = (; treat_as_own = [KernelAbstractions.GPUCompiler.optimize!]),
         )
     end
 

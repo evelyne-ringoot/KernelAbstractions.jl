@@ -89,11 +89,12 @@ function mxu_workgroup_config(backend, types, shape, factor, items, declarations
     if inst <: MXUConfig
         per_owner = mxu_piece_shape(shape[1:2], mxu_shape(inst())[1:2], factor)
         inst = MXUConfig{per_owner..., shape[3], TA, TC, width, inst}
-        # A unit holds A (m×k), B (k×n) and C (m×n) for each of its pieces. Beyond twice its
-        # registers, the kernel spills and compiles slowly.
+        # A unit holds A (m×k) for each of its block rows, B (k×n) for each block column and C (m×n)
+        # for each block. The launch pads the workgroup to whole units. Beyond twice its registers,
+        # the kernel spills and compiles slowly.
         (m, n), k = per_owner, shape[3]
-        pieces = cld(prod(cld.(shape[1:2], per_owner)), cld(items, width))
-        words = pieces * ((m + n) * k * sizeof(TA) + m * n * sizeof(TC)) ÷ 4width
+        _, _, R, C = mxu_unit_grid(cld(shape[1], m), cld(shape[2], n), cld(items, width))
+        words = ((R * m + C * n) * k * sizeof(TA) + R * C * m * n * sizeof(TC)) ÷ 4width
         registers = mxu_registers(backend)
         registers !== nothing && words > 2registers &&
             @warn "Each work-item holds $words registers of A, B and C, more than twice its $registers, so the kernel spills and compiles slowly. Use a larger factor or workgroup, or a smaller tile or K." maxlog = 1 _id = (:workgroup_mxu_registers, typeof(backend), shape, factor, items) _group = :mxu_registers
@@ -164,10 +165,8 @@ end
 @inline function mxu_resident_fragments(f::F, work, ::Val{S}) where {F, S}
     op, (m, n, _) = mxu_operation(work)
     M, N, _ = mxu_shape(work)
-    rows, units = cld(M, m), mxu_count(work)
-    um = mxu_gcd(rows, units)
-    un = units ÷ um
-    R, C = S === :b ? 1 : rows ÷ um, S === :a ? 1 : cld(cld(N, n), un)
+    um, un, unit_rows, unit_cols = mxu_unit_grid(cld(M, m), cld(N, n), mxu_count(work))
+    R, C = S === :b ? 1 : unit_rows, S === :a ? 1 : unit_cols
     u = mxu_index(work) - 1
     return ntuple(Val(R * C)) do index
         Base.@constprop :none  # compile the body once, not once per index; the index folds after inlining
@@ -175,6 +174,12 @@ end
         r, c = (index - 1) % R, (index - 1) ÷ R
         return @inline f(op, index, (u % um + r * um) * m + 1, (u ÷ um + c * un) * n + 1, (r + 1, c + 1))
     end
+end
+# The um×un grid of units over rows×cols blocks, and the number of block rows and columns of each unit.
+@inline function mxu_unit_grid(rows, cols, units)
+    um = mxu_gcd(rows, units)
+    un = units ÷ um
+    return um, un, rows ÷ um, cld(cols, un)
 end
 # Folds on every backend, unlike Base's `gcd`, which calls `abs` that SPIR-V backends override.
 Base.@assume_effects :foldable mxu_gcd(a, b) = iszero(b) ? a : mxu_gcd(b, a % b)
