@@ -330,6 +330,11 @@ per Xe-core times 64 Xe-cores and 1.6 GHz. One MI250 die is half the card. The R
   it on both.
 - **Quality assurance.** `@late_inline` redefines `GPUCompiler.optimize!` for the GPU targets, which
   Aqua reports as type piracy. The test treats that method as KA's own until GPUCompiler has a hook.
+- **Abstractions for selecting `wgmma`.** KA picks the narrowest `wgmma` from each instruction's
+  shape, width and C layout, and CUDA gives each thread's registers. CUDA still states the 255
+  registers a thread can address, the 32 more that `ptxas` needed besides the accumulators on the
+  H100 and the panel depth of 128, and SM100 lists its validated tiles. Look into abstractions for
+  this part. [Selection](ext/CUDACoreExt.jl) · [Core](src/mxu.jl)
 - **Upstream.** #990 is open, the oneAPI.jl and AMDGPU.jl PRs are merged but not released, and oneAPI.jl's
   `main` needs KernelInterface 0.5.
   [Dependencies](#dependencies)
