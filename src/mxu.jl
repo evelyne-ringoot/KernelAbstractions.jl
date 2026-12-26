@@ -162,9 +162,9 @@ Base.size(X::MXUDense) = X.size
 end
 
 # The position of a register that lies in its instruction tile as runs of consecutive rows of
-# one column. `MXUColumn(col)` is one run in column `col`. `MXUColumn(position)` gives the position
-# of each element where each word in `mxu_words` is a run, from a multiple of its length. From
-# dense memory each run is one vector load.
+# one column, each from a multiple of its length. `MXUColumn(col)` is one run in column `col`.
+# `MXUColumn(position)` gives each element's position, and each word of `mxu_words` is a run.
+# From aligned dense memory each run is one vector load.
 struct MXUColumn{I}
     col::I
 end
@@ -188,8 +188,8 @@ end
     address = X.first + sizeof(T) * (i - 1) + widemul((j - 1) % Int32, X.stride % Int32)
     return mxu_load_vector(R, address)
 end
-# Each word of a register whose words are runs is a register of one run, at its first element.
-# Where those cannot be vector loads, the register reads its elements.
+# An `MXUColumn(position)` register loads each word as a register of one run, at the word's
+# first element. Where those cannot be vector loads, it reads its elements.
 @inline mxu_run(::MXURegisterLayout{T, R}) where {T, R} = MXURegisterLayout(T, first(mxu_words(T, R)), MXUColumn(0))
 @inline mxu_whole(layout::MXURegisterLayout{T, R, <:MXUColumn{<:Function}}, X, rows, D::MXUDense{T}) where {T, R} =
     something(mxu_whole(mxu_run(layout), X, rows, D), MXUWhole(X))

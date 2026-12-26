@@ -2039,7 +2039,7 @@ end
     @test KernelAbstractions.mxu_inside(KernelAbstractions.MXUWorkspace(plan((8, 4, 4)), nothing, Val(8)), piece(plan((8, 4, 4))), 9, 1) == (5, 1)
     # Words of consecutive rows of one column: one vector load each from aligned dense memory,
     # element reads after an odd row offset or with an odd leading dimension.
-    position = KernelAbstractions.MXUColumn(e -> (e % 2 + 2(e ÷ 2), e ÷ 2))
+    position = KernelAbstractions.MXUColumn(e -> (e, e ÷ 2))
     words = KernelAbstractions.MXURegisterLayout(Float16, NTuple{2, KernelAbstractions.MXUVec{2, Float16}}, position)
     for (ld, offset) in ((8, 0), (8, 1), (9, 0))
         P = Float16.(reshape(1:(4ld), ld, 4))
