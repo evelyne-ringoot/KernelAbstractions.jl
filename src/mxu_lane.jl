@@ -20,6 +20,7 @@ end
 
 # A tuple of rows, each containing the values of f(x, y) for its columns.
 @inline mxu_grid(f::F, X::Val, Y::Val) where {F} = ntuple(X) do x
+    Base.@constprop :none  # compile the body once, not once per row
     @inline
     ntuple(Y) do y
         @inline

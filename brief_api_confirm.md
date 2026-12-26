@@ -24,6 +24,9 @@ current API: record this revision's numbers, not comparisons with older revision
 - **The example's whole steps.** Each whole step loads A and B, then multiplies; the next step's
   loads no longer precede the previous multiply. This changes the code of every launch on every
   device, so the Max 1550 re-runs its timings too. [Example](examples/tensor_matmul_optimized.jl)
+- **Compile time.** Two closures that run once per block are compiled once, not once per block
+  (`Base.@constprop :none`). On AMD and Intel this moves instructions and spills slightly.
+  [Assignment](src/mxu_workgroup.jl) · [Lane blocks](src/mxu_lane.jl)
 - **Intel only.** Workgroups of up to 512 work-items get 256 registers per thread.
   [Intel source](ext/oneAPIExt.jl)
 

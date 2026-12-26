@@ -170,6 +170,7 @@ end
     R, C = S === :b ? 1 : rows ÷ um, S === :a ? 1 : cld(cld(N, n), un)
     u = mxu_index(work) - 1
     return ntuple(Val(R * C)) do index
+        Base.@constprop :none  # compile the body once, not once per index; the index folds after inlining
         @inline
         r, c = (index - 1) % R, (index - 1) ÷ R
         return @inline f(op, index, (u % um + r * um) * m + 1, (u ÷ um + c * un) * n + 1, (r + 1, c + 1))
