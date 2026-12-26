@@ -60,6 +60,23 @@ current API: record this revision's numbers, not comparisons with older revision
   to the user and not into the draft. Differences under 10% are noise.
 - Any wrong result, with its input and first differing coordinate.
 
+## Hopper
+From the H100 NVL and H200 runs. [Their results](draft_pr.md#performance-results)
+- **Expected.** 307 suite checks at `b67bb3d`. `wgmma` m64n32k16 from 512² to 2048² and m64n256k16 at 4096²,
+  without spills. 256×256 tiles with 512 or 1,024 work-items at steps 16 and 32 use `mma.sync`,
+  because `wgmma`'s accumulators would not fit the registers; if they fail in `ptxas`, the tree
+  predates that fix. `wgmma` ignores the factor, so launches that differ only in it time alike.
+- **Long compiles.** (8, 8) workgroups with tiles of 128×128 and larger can compile for more than
+  15 minutes. Give each combination a time limit and count these apart from failures.
+- **Peaks.** The draft lists H100 NVL and H200. An H100 SXM has 989.5 TFLOP/s of dense FP16 and
+  67 of FP32.
+- **Timing.** Record the node and the GPU clocks. On H200s, cuBLAS took 263 to 409 µs at 4096²
+  on different nodes, and on one node the default launch took 15% longer in the benchmark, which
+  interleaves the three columns, than alone.
+- **Setup.** Nodes with different drivers need separate compiled caches, for instance one
+  `JULIA_DEPOT_PATH` entry per driver. In a copied environment, Julia 1.13's `Pkg.test` requires
+  the `[sources]` paths of Project.toml to match the Manifest's.
+
 ## Results
 
 | Device | Suite | CI target | Sweep | Over 10% slower than `2a00ef8` | Instruction and registers at 4096² |
