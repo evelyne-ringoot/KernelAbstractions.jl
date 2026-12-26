@@ -108,7 +108,7 @@ Shapes are M×N×K of one instruction. Devices that are not listed run in softwa
 | NVIDIA B200 (SM100a/f) | `tcgen05.mma`, per workgroup | FP16 → FP32, output tiles of 64×64, 128×128 and 128×256 | this PR, as PTX text | B200: 289 |
 | NVIDIA Hopper (SM90a) | `wgmma.mma_async`, per 128-thread warpgroup | FP16 → FP32, 64×N×16 with N from 8 to 256 in steps of 8 | this PR, as PTX text | H200: 300 |
 | Intel Max 1550 (Xe-HPC) | `dpas`, per 16-lane sub-group | FP16 → FP32, 8×16×16 | [oneAPI.jl#815](https://github.com/JuliaGPU/oneAPI.jl/pull/815), merged | Max 1550: 137 |
-| AMD Instinct MI200, MI300, MI350 | MFMA, per 64-lane wavefront | FP16 and BF16 → FP32 at 16×16×16, FP32 at 16×16×4 | [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284), merged | MI210, MI250, MI300X, MI350X: 139 each, and AMDGPU.jl's ROCm CI target |
+| AMD Instinct MI200, MI300, MI350 | MFMA, per 64-lane wavefront | FP16 and BF16 → FP32 at 16×16×16, FP32 at 16×16×4 | [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284), merged | MI210, MI250, MI300X, MI350X: 146 each, and AMDGPU.jl's ROCm CI target |
 | AMD RDNA 3 | WMMA, per 32-lane wave | FP16 and BF16 → FP32 at 16×16×16 | AMDGPU.jl | not run |
 | Apple GPUs | software | – | [Metal.jl#1233](https://github.com/JuliaGPU/Metal.jl/pull/1233), merged, has the operands for an adapter | not run |
 | CPU (PoCL) | software | – | – | 127 |
@@ -127,9 +127,7 @@ RTX 4060 and H100 NVL, `wgmma.mma_async` on H200, `tcgen05.mma` on B200, `dpas.8
   the CPU at 512², 1024², 1031², 2048² and 4096². On the RTX 4060, 373 did at 300², 512² and 4096². On B200, per-element counters confirmed one read
   and one write of C across 16 user-selected panels, and no access for an empty K. PoCL's software
   selection matched the scalar reference on 676 type pairs. On MI210, MI250, MI300X and MI350X, every
-  launch of a 1,140-combination sweep at 512² and 4096² that compiled within 15 minutes matched:
-  1,088, 1,106, 1,106 and 1,103. All the rest but one on MI210 and one on MI250 trigger the
-  register warning.
+  launch of a 1,140-combination sweep at 512² and 4096² compiled within 15 minutes and matched.
 - **Register warning.** In the AMD sweeps, the 88 launches that need more than twice a lane's 512
   registers compiled in a median of 10 minutes or more, against 16 to 27 seconds for the others.
   At 4096² the fastest of them took five times as long as the fastest launch. These counts predate
@@ -167,14 +165,14 @@ FP16 tensor peak.
 <tr><td>4096×4096</td><td align="right">158.3</td><td align="right">19,643.4</td><td align="right">602.0</td><td align="right">38.6</td><td align="right">9.3</td><td align="right">10.1</td></tr>
 <tr><td rowspan="2">Max 1550, one stack</td><td rowspan="2" align="right">26.2</td><td rowspan="2" align="right">419.4</td><td>512×512</td><td align="right">58.7</td><td align="right">148.8</td><td align="right">85.9</td><td align="right">1.1</td><td align="right">6.9</td><td align="right">0.75</td></tr>
 <tr><td>4096×4096</td><td align="right">5,384.2</td><td align="right">72,637.1</td><td align="right">2,267.6</td><td align="right">6.1</td><td align="right">7.2</td><td align="right">14.5</td></tr>
-<tr><td rowspan="2">MI210</td><td rowspan="2" align="right">22.6</td><td rowspan="2" align="right">181.0</td><td>512×512</td><td align="right">41.5</td><td align="right">91.5</td><td align="right">70.7</td><td align="right">3.6</td><td align="right">13.0</td><td align="right">2.1</td></tr>
-<tr><td>4096×4096</td><td align="right">1,212.3</td><td align="right">37,340.0</td><td align="right">2,317.5</td><td align="right">62.6</td><td align="right">16.3</td><td align="right">32.8</td></tr>
-<tr><td rowspan="2">MI250, one die</td><td rowspan="2" align="right">22.6</td><td rowspan="2" align="right">181.0</td><td>512×512</td><td align="right">40.1</td><td align="right">94.0</td><td align="right">68.5</td><td align="right">3.7</td><td align="right">12.6</td><td align="right">2.2</td></tr>
-<tr><td>4096×4096</td><td align="right">1,192.1</td><td align="right">40,233.5</td><td align="right">2,209.9</td><td align="right">63.7</td><td align="right">15.1</td><td align="right">34.4</td></tr>
-<tr><td rowspan="2">MI300X</td><td rowspan="2" align="right">163.4</td><td rowspan="2" align="right">1,307.4</td><td>512×512</td><td align="right">34.2</td><td align="right">36.3</td><td align="right">37.8</td><td align="right">0.60</td><td align="right">4.5</td><td align="right">0.54</td></tr>
-<tr><td>4096×4096</td><td align="right">386.7</td><td align="right">10,075.5</td><td align="right">561.9</td><td align="right">27.2</td><td align="right">8.3</td><td align="right">18.7</td></tr>
-<tr><td rowspan="2">MI350X</td><td rowspan="2" align="right">144.2</td><td rowspan="2" align="right">2,300</td><td>512×512</td><td align="right">25.7</td><td align="right">34.9</td><td align="right">31.9</td><td align="right">0.45</td><td align="right">5.3</td><td align="right">0.37</td></tr>
-<tr><td>4096×4096</td><td align="right">176.9</td><td align="right">9,685.3</td><td align="right">435.2</td><td align="right">33.8</td><td align="right">9.8</td><td align="right">13.7</td></tr>
+<tr><td rowspan="2">MI210</td><td rowspan="2" align="right">22.6</td><td rowspan="2" align="right">181.0</td><td>512×512</td><td align="right">41.5</td><td align="right">91.5</td><td align="right">61.3</td><td align="right">3.6</td><td align="right">13.0</td><td align="right">2.4</td></tr>
+<tr><td>4096×4096</td><td align="right">1,212.3</td><td align="right">37,340.0</td><td align="right">1,894.2</td><td align="right">62.6</td><td align="right">16.3</td><td align="right">40.1</td></tr>
+<tr><td rowspan="2">MI250, one die</td><td rowspan="2" align="right">22.6</td><td rowspan="2" align="right">181.0</td><td>512×512</td><td align="right">40.1</td><td align="right">94.0</td><td align="right">59.9</td><td align="right">3.7</td><td align="right">12.6</td><td align="right">2.5</td></tr>
+<tr><td>4096×4096</td><td align="right">1,192.1</td><td align="right">40,233.5</td><td align="right">1,907.0</td><td align="right">63.7</td><td align="right">15.1</td><td align="right">39.8</td></tr>
+<tr><td rowspan="2">MI300X</td><td rowspan="2" align="right">163.4</td><td rowspan="2" align="right">1,307.4</td><td>512×512</td><td align="right">34.2</td><td align="right">36.3</td><td align="right">31.0</td><td align="right">0.60</td><td align="right">4.5</td><td align="right">0.66</td></tr>
+<tr><td>4096×4096</td><td align="right">386.7</td><td align="right">10,075.5</td><td align="right">492.3</td><td align="right">27.2</td><td align="right">8.3</td><td align="right">21.4</td></tr>
+<tr><td rowspan="2">MI350X</td><td rowspan="2" align="right">144.2</td><td rowspan="2" align="right">2,300</td><td>512×512</td><td align="right">25.7</td><td align="right">34.9</td><td align="right">26.6</td><td align="right">0.45</td><td align="right">5.3</td><td align="right">0.44</td></tr>
+<tr><td>4096×4096</td><td align="right">176.9</td><td align="right">9,685.3</td><td align="right">438.3</td><td align="right">33.8</td><td align="right">9.8</td><td align="right">13.6</td></tr>
 <tr><td rowspan="2">H100 NVL</td><td rowspan="2" align="right">60</td><td rowspan="2" align="right">835.5</td><td>512×512</td><td align="right">24.3</td><td align="right">62.7</td><td align="right">35.5</td><td align="right">1.3</td><td align="right">7.1</td><td align="right">0.90</td></tr>
 <tr><td>4096×4096</td><td align="right">301.3</td><td align="right">24,227.2</td><td align="right">2,133.9</td><td align="right">54.6</td><td align="right">9.5</td><td align="right">7.7</td></tr>
 <tr><td rowspan="2">H200</td><td rowspan="2" align="right">67</td><td rowspan="2" align="right">989.5</td><td>512×512</td><td align="right">37.6</td><td align="right">57.0</td><td align="right">34.8</td><td align="right">0.72</td><td align="right">7.0</td><td align="right">0.78</td></tr>
@@ -183,16 +181,16 @@ FP16 tensor peak.
 
 - **Above the FP32 peak.** At 4096² the tensor kernel reaches 228 TFLOP/s on B200,
   60.61 TFLOP/s on Max 1550 and 19.1 TFLOP/s on the RTX 4060 Laptop, where the FP32 peaks are 75,
-  26.2 and 16.0 TFLOP/s. The AMD GPUs reach 1.5 to 2.8 times their FP32 peak.
+  26.2 and 16.0 TFLOP/s. The AMD GPUs reach 1.7 to 3.2 times their FP32 peak.
 - **Hopper.** The H100 NVL row is `mma.sync` at `05bf345`. The H200 row is `wgmma`, which this
   tree selects on Hopper; on the same H200 `mma.sync` takes twice as long at 4096².
-- **rocBLAS is faster.** With the same FP16 inputs, rocBLAS takes about half the tensor kernel's
-  time at 4096² on MI210 and MI250, two thirds on MI300X and two fifths on MI350X. At 512² it is 1.1
-  to 1.7 times as fast.
+- **rocBLAS is faster.** With the same FP16 inputs, rocBLAS takes about two thirds of the tensor
+  kernel's time at 4096² on MI210 and MI250, four fifths on MI300X and two fifths on MI350X. At 512²
+  it is 1.5 times as fast on MI210 and MI250, and within 10% on MI300X and MI350X.
   [More AMD instructions](#future-extensions)
 - **FP32 vendor GEMMs.** The vendor column is an FP32 GEMM on Max 1550 only. oneMKL reaches 97%
   of its FP32 peak at 4096². rocBLAS in FP32 selects FP32 MFMA kernels and takes 3,561.9 µs on
-  MI210, 3,647.6 µs on MI250, 1,244.9 µs on MI300X and 1,185.2 µs on MI350X at 4096², 1.5 to
+  MI210, 3,647.6 µs on MI250, 1,244.9 µs on MI300X and 1,185.2 µs on MI350X at 4096², 1.9 to
   2.7 times the tensor kernel's time.
 - **KernelInterface 0.5 at 512².** With #990, constructing a kernel whose workgroup size is a
   run-time value takes 8.4 µs instead of 0.9 µs, and the example constructs its kernel on every
@@ -233,19 +231,17 @@ A factor counts native fragments: 16×8 outputs on NVIDIA, 8×32 on Max 1550 and
 | H100 NVL | 512² | `(8, 8)` | `(32, 32)` | `(2, 2)` |
 | H100 NVL | 4096² | `(8, 8)` | `(128, 64)` | `(4, 8)` |
 | H200 | 512² | `(16, 16)` | `(64, 32)` | `(2, 2)` |
-| MI210 | 512² | `(16, 16)` | `(64, 64)` | `(4, 1)` |
-| MI250 | 512² | `(8, 8)` | `(32, 32)` | `(2, 2)` |
-| MI300X | 512² | `(16, 16)` | `(32, 32)` | `(1, 1)` |
-| MI350X | 512² | `(8, 8)` | `(32, 32)` | `(2, 1)` |
-| MI210, MI250 | 4096² | `(16, 16)` | `(128, 256)` | `(8, 2)` |
-| MI300X | 4096² | `(8, 8)` | `(128, 128)` | `(8, 1)` |
-| MI350X | 4096² | `(16, 16)` | `(256, 256)` | `(8, 4)` |
+| MI210 | 512² | `(8, 8)` | `(32, 32)` | `(1, 1)` |
+| MI250 | 512² | `(8, 8)` | `(32, 32)` | `(2, 1)` |
+| MI300X, MI350X | 512² | `(16, 16)` | `(32, 32)` | `(2, 1)` |
+| MI210, MI250 | 4096² | `(16, 16)` | `(128, 256)` | `(8, 1)` |
+| MI300X | 4096² | `(8, 8)` | `(128, 128)` | `(2, 2)` |
+| MI350X | 4096² | `(8, 8)` | `(128, 128)` | `(4, 2)` |
 
 The first two rows ran with `step` 128 for 64×64 and 64 for 128×256 on the native paths of B200
 and Hopper, and 32 below 2048² and 16 from 2048² on register instructions. H100 NVL used `step = 64`
 at 512² and 16 at 4096², H200 128 at 512² and 64 at 4096², RTX 4060 32 at 512² and 16 at 4096², and
-Max 1550 32 at both. At 512² MI210 and MI350X used 64 and MI250 and MI300X 32. The AMD GPUs used
-16 at 4096².
+Max 1550 32 at both. The AMD GPUs used 64 at 512², and at 4096² MI300X used 64 and the others 32.
 
 **Software.**
 
@@ -257,7 +253,7 @@ Max 1550 32 at both. At 512² MI210 and MI350X used 64 and MI250 and MI300X 32. 
 | H100 NVL | Julia 1.13.4, CUDACore 6.6.0 (CUDA.jl `main` at `bce7f65`), driver 620.70.10, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_90a` | 0.4 | `05bf345`, 2026-12-20, vendor and previous KA the fastest of three runs, tensor kernel the fastest launch of the sweep |
 | H200 | Julia 1.13.4, CUDACore 6.6.0 (CUDA.jl `main` at `bce7f65`), driver 620.70.10, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_90a` | 0.4 | `05bf345` with `wgmma`, 2026-12-20, vendor and previous KA the fastest of four runs, tensor kernel the fastest launch of the sweep |
 | Max 1550, one stack | Julia 1.13.3, oneAPI.jl `main` at `7638c9a` with the [edit and the register-file option](#dependencies), oneMKL 2026.2.0, Intel compute runtime 25.18.33578 | 0.4 | `er/tensorcores`, vendor and previous KA 2026-12-20, faster of two runs, tensor kernel 2026-12-23, the fastest launch of the sweep |
-| MI210, MI250, MI300X, MI350X | Julia 1.13.4, AMDGPU.jl `main` at `96c2802`, ROCm 10.2.1, rocBLAS 5.8.0 | 0.4 | `0352e30`, 2026-12-24, vendor and previous KA the faster of two runs, tensor kernel the fastest launch of the sweep |
+| MI210, MI250, MI300X, MI350X | Julia 1.13.4, AMDGPU.jl `main` at `96c2802`, ROCm 10.2.1, rocBLAS 5.8.0 | 0.4 | vendor and previous KA `0352e30`, 2026-12-24, the faster of two runs; tensor kernel `96bde4a`, 2026-12-26, the fastest launch of the sweep |
 
 [Dependencies](#dependencies)
 

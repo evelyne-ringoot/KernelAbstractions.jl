@@ -3,10 +3,13 @@
 When changing or reviewing the matrix multiply-accumulate implementation, follow the
 [MXU abstraction guidelines](MXU.md#reviewing-mxu-abstractions). Use the [MXU terms](MXU.md#terms)
 in code, comments, docs, briefs, reports and the PR draft. Existing inconsistencies are listed in
-the [terminology brief](brief_terminology.md), to be fixed before merge.
+the [terminology brief](brief_terminology.md), to be fixed before merge. Refactors for code quality
+and abstractions are listed in the [code quality brief](brief_code_quality.md): its API column says
+which of them to list for the user first.
 
 # Working practice
 
+- Write and review Julia code by the [Julia guidelines](julia_guidelines.md).
 - Keep a running notes file outside the repository: what you have established, the jobs you
   submitted and why, findings so far and what remains. Another agent must be able to continue
   from it and your logs if you are interrupted.

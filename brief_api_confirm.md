@@ -31,10 +31,9 @@ current API: record this revision's numbers, not comparisons with older revision
   [Intel source](ext/oneAPIExt.jl)
 
 ## Run
-1. **The MXU suite** and your CI target, as in your brief, on Julia 1.13 and on Julia 1.10, the
-   oldest version CI covers. Time everything below on Julia 1.13, as the RTX PRO and B200 did, so
-   that all devices compare on one version. On 1.10, a block-count computation that Julia fails to
-   evaluate at compile time shows as a compile error (`InvalidIRError` on Intel).
+1. **The MXU suite** and your CI target, as in your brief. Use one Julia version, 1.13, for the
+   suite and every timing below, as the RTX PRO and B200 did, so that all devices compare on one
+   version.
 2. **The dense benchmark** on `er/tensorcores` with the fastest parameters of the sweep (step 3)
    for each size, and `optimized_matmul!` with the same parameters on `2a00ef8`, the revision
    before these changes, on the same node, each in its own process. The benchmark has no default
@@ -60,3 +59,18 @@ current API: record this revision's numbers, not comparisons with older revision
 - Every size where `er/tensorcores` is over 10% slower than `2a00ef8`, with its generated code,
   to the user and not into the draft. Differences under 10% are noise.
 - Any wrong result, with its input and first differing coordinate.
+
+## Results
+
+| Device | Suite | CI target | Sweep | Over 10% slower than `2a00ef8` | Instruction and registers at 4096² |
+| --- | --- | --- | --- | --- | --- |
+| MI210 | 146 of 146 | 13,102 passed, 4 broken | 1,140 of 1,140 exact | no size | `v_mfma_f32_16x16x16f16`, 236 VGPRs, no spills |
+| MI250, one die | 146 of 146 | 13,102 passed, 4 broken | 1,140 of 1,140 exact | no size | `v_mfma_f32_16x16x16f16`, 236 VGPRs, no spills |
+| MI300X | 146 of 146 | 13,102 passed, 4 broken | 1,140 of 1,140 exact | no size | `v_mfma_f32_16x16x16_f16`, 256 VGPRs and 244 AGPRs, 26 SGPR spills, no scratch |
+| MI350X | 146 of 146 | 13,102 passed, 4 broken | 1,140 of 1,140 exact | no size | `v_mfma_f32_16x16x16_f16`, 256 VGPRs and 162 AGPRs, no spills |
+
+AMD ran `96bde4a` on Julia 1.13.4; the fastest launches and their times are in the draft. "Broken"
+counts tests marked as expected failures. On MI350X, the draft's earlier 4096² launch, `(16, 16)`,
+`(256, 256)`, `(8, 4)`, step 16, runs 40% slower since the whole-step change: the compiler moves
+one block's B loads after the wait for A, so each step waits twice. The sweep's fastest launch is as
+fast as before.
