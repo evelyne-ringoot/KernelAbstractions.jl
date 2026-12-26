@@ -68,10 +68,10 @@ macros for syntax.
   Removing `@inline` from MXU code made tuned RTX kernels 2–8× slower. AMDGPU compiles with
   `always_inline=true`, so Julia inlines every call there.
 - Keep changes to GPUCompiler or Julia out of this PR: they change every package's kernels. A way
-  to let Julia keep a call that LLVM then inlines must be opt-in per function. The cut that was
-  measured is the per-instruction loads and store (`mxu_load_a`, `mxu_load_b`, and `mxu_load_c`
-  and `mxu_store!` for `MXUConfig`), each with `Base.@constprop :none`; a narrower cut ran 38%
-  slower. Check that no call remains: `call` in PTX, `s_swappc` in AMD ISA, `OpFunctionCall` in
+  to let Julia keep a call that LLVM then inlines must be opt-in per function. `@late_inline` marks
+  the per-block loads and store (`mxu_load_a`, `mxu_load_b`, `mxu_load_c` and `mxu_store!` for
+  `LaneMXU`) and `mxu_load_operand`. The same cut with `Base.@constprop :none` instead was measured
+  too, and is the option if `@late_inline` is not adopted; a narrower cut ran 38% slower. Check that no call remains: `call` in PTX, `s_swappc` in AMD ISA, `OpFunctionCall` in
   SPIR-V.
 - Compare compile times on one node, in forward and reverse order: they vary up to 4× between nodes.
 

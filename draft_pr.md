@@ -132,13 +132,15 @@ RTX 4060 and H100 NVL, `wgmma.mma_async` on H200, `tcgen05.mma` on B200, `dpas.8
   register warning.
 - **Register warning.** In the AMD sweeps, the 88 launches that need more than twice a lane's 512
   registers compiled in a median of 10 minutes or more, against 16 to 27 seconds for the others.
-  At 4096² the fastest of them took five times as long as the fastest launch.
+  At 4096² the fastest of them took five times as long as the fastest launch. These counts predate
+  the unit grid, which holds fewer A and B fragments, so fewer launches warn now.
 - **`@late_inline`.** On MI250, the five fastest launches of the AMD GPUs compiled in 3 to 10 s
   instead of 7 to 30 s, and the three slowest in 78 to 340 s instead of 274 to 902 s. They ran
   within 6% at 512² and 1 to 17% faster at 4096². On the CPU, the four launches timed ran 2 to 11%
   faster, and the one with factor 1×1 compiled in 375 s instead of 256 s. With software pieces
   marked too, one CPU launch ran 1.85 times slower. The suite passed 140 checks on MI210 and MI250
-  and 128 on the CPU, and AMDGPU.jl's package suite passed.
+  and 128 on the CPU, and AMDGPU.jl's package suite passed. On the RTX PRO and B200 the suites
+  passed and the fastest launches ran as before.
 - **Offline compilation.** 30 CUDA warp-instruction cases assembled for SM80 and SM120, and six
   PTX cases were verified for SM70 and SM75. AMD emitted all eight expected instructions for
   gfx1100, gfx90a and gfx942 and passed 1,036 fragment-layout checks. The earlier Ada reproducer
@@ -285,12 +287,15 @@ per Xe-core times 64 Xe-cores and 1.6 GHz. One MI250 die is half the card. The R
 - **Long Julia compile times in some cases.** A unit holds A, B and C for each of its pieces, and
   Julia generates their reads and writes once per piece. With a small factor or a large tile, Julia's
   type inference and IR generation take minutes: a 512² launch on MI210 with factor 1×1 took 435 s
-  and 7.1 GB. Two pragmatic fixes ease this without removing the per-piece copies:
+  and 7.1 GB. Three pragmatic fixes ease this without removing the per-piece copies:
   - **Register warning.** It flags the launches that compile for minutes, none of which is among
     the fastest.
   - **`@late_inline`.** Julia compiles the per-piece reads and writes once, and LLVM inlines them:
     compiles were 2 to 4 times faster on MI250. Its [hook](src/gpucompiler_ext.jl) belongs in
-    GPUCompiler, and only the AMD GPUs and the CPU have run it.
+    GPUCompiler. The AMD GPUs, the CPU, the RTX PRO and the B200 have run it.
+  - **Closures compiled once.** `Base.@constprop :none` on the closures over a unit's blocks and
+    over the rows of a block's instruction tiles: Julia infers each body once. With `@late_inline`,
+    the tuned 128×64 launch on the RTX PRO compiled in 1.7 s instead of 2.8 s.
 
   [Results](#hardware-and-testing)
 
@@ -324,6 +329,8 @@ per Xe-core times 64 Xe-cores and 1.6 GHz. One MI250 die is half the card. The R
   a misaligned region is read. A prototype with one form, where a rule gives what one load covers,
   is 10 lines shorter but changes the NVIDIA and Intel code. Find one abstraction for both, and time
   it on both.
+- **Quality assurance.** `@late_inline` redefines `GPUCompiler.optimize!` for the GPU targets, which
+  Aqua reports as type piracy. The test treats that method as KA's own until GPUCompiler has a hook.
 - **Upstream.** #990 is open, the oneAPI.jl and AMDGPU.jl PRs are merged but not released, and oneAPI.jl's
   `main` needs KernelInterface 0.5.
   [Dependencies](#dependencies)

@@ -11,7 +11,7 @@ the [terminology brief](brief_terminology.md), to be fixed before merge.
   submitted and why, findings so far and what remains. Another agent must be able to continue
   from it and your logs if you are interrupted.
 - Judge performance by a parameter sweep's fastest launch against the other side's fastest.
-  Defaults don't matter.
+  Defaults don't matter. A difference of 5–10% or less is noise.
 
 # Running on hardware
 
