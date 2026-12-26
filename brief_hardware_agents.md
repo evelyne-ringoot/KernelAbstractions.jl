@@ -38,8 +38,8 @@ julia .buildkite/develop_backend.jl https://github.com/JuliaGPU/AMDGPU.jl main
 ```
 
 This branch is on KernelInterface 0.4, and AMDGPU.jl's `main` has
-[AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284). MI210, MI250, MI300X and MI350X ran `5e15c12`
-with AMDGPU.jl `main` at `96c2802`. Re-run them with the [confirmation brief](brief_api_confirm.md).
+[AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284). MI210, MI250, MI300X and MI350X ran the
+[confirmation brief](brief_api_confirm.md) on `0352e30` with AMDGPU.jl `main` at `96c2802` on 2026-12-24.
 The same four ran the KernelInterface 0.5 integration on 2026-12-18. That integration, with its own setup, is now on the branch `er/tensorcores_intel_ki05`.
 [Dependencies](draft_pr.md#dependencies)
 
@@ -117,6 +117,29 @@ CUDA.jl selects its toolkit then. Run the suite with `import CUDACore` and
 `workgroup_mxu_tests(CUDACore.CUDABackend, CUDACore.CuArray)`, then
 `julia examples/tensor_matmul_benchmark.jl dense`. On `sm_90a` the suite expects `wgmma` for
 whole-workgroup FP16 tiles; only an H200 has run it. [CI setup](.buildkite/pipeline.yml)
+
+## Register warning on NVIDIA and Max 1550
+
+KA warns once when a launch's work-items need more than twice the 32-bit registers that
+`mxu_registers(backend)` gives: 255 on NVIDIA, and 256 on Max 1550 with oneAPI.jl's large
+register file, 128 without. The warning prints its estimate. On the AMD GPUs, launches above
+twice their 512 took a median of 10 minutes or more to compile, against 16 to 27 seconds for the
+others, and none was among the fastest. In the sweep of the [confirmation brief](brief_api_confirm.md),
+report the launches that warn but are among the fastest, and those that take minutes to compile
+without a warning. [Warning](src/mxu_workgroup.jl)
+
+## `@late_inline` on NVIDIA and Max 1550
+
+Julia compiles the reads and writes of a unit's pieces once, and a [hook](src/gpucompiler_ext.jl)
+has LLVM inline them before it optimizes. On MI250, compile time fell 2 to 4 times, with exact
+results and kernels as fast or faster. The hook does not depend on `always_inline`, which is false
+on CUDA.jl and oneAPI.jl. Run the suite and the fastest launches of the
+[confirmation brief](brief_api_confirm.md), and report:
+
+- whether `@device_code_llvm` of a launch still calls a `julia_mxu_` function, which means LLVM did
+  not inline it,
+- wrong results and compile errors,
+- the compile time and runtime of those launches against your last run.
 
 ## Open code reductions
 

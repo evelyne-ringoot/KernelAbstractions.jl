@@ -50,6 +50,13 @@ synchronize(backend)
   kernel runs in software. Every work-item computes its part of C in Julia, and KA warns once
   per device and type pair. `CPU()` and Metal run this way today. An unsupported precision is
   an error at launch.
+- **Registers.** KA's extensions give the 32-bit registers one work-item can use on AMD, NVIDIA
+  and Intel GPUs. KA warns when a launch's work-items need more than twice as many for A, B
+  and C, because such a kernel spills and compiles slowly.
+- **Compile time.** Julia compiles the reads and writes of a unit's pieces once, marked
+  `@late_inline`, and LLVM inlines them into every piece. Software pieces keep Julia's inlining,
+  which PoCL vectorizes better. The hook that has LLVM inline them belongs in GPUCompiler and lives
+  in KA until then.
 
 ## Technical integration
 
@@ -101,7 +108,7 @@ Shapes are M×N×K of one instruction. Devices that are not listed run in softwa
 | NVIDIA B200 (SM100a/f) | `tcgen05.mma`, per workgroup | FP16 → FP32, output tiles of 64×64, 128×128 and 128×256 | this PR, as PTX text | B200: 289 |
 | NVIDIA Hopper (SM90a) | `wgmma.mma_async`, per 128-thread warpgroup | FP16 → FP32, 64×N×16 with N from 8 to 256 in steps of 8 | this PR, as PTX text | H200: 300 |
 | Intel Max 1550 (Xe-HPC) | `dpas`, per 16-lane sub-group | FP16 → FP32, 8×16×16 | [oneAPI.jl#815](https://github.com/JuliaGPU/oneAPI.jl/pull/815), merged | Max 1550: 137 |
-| AMD Instinct MI200, MI300, MI350 | MFMA, per 64-lane wavefront | FP16 and BF16 → FP32 at 16×16×16, FP32 at 16×16×4 | [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284), merged | MI210, MI250, MI300X, MI350X: 137 each, and AMDGPU.jl's ROCm CI target |
+| AMD Instinct MI200, MI300, MI350 | MFMA, per 64-lane wavefront | FP16 and BF16 → FP32 at 16×16×16, FP32 at 16×16×4 | [AMDGPU.jl#1284](https://github.com/JuliaGPU/AMDGPU.jl/pull/1284), merged | MI210, MI250, MI300X, MI350X: 139 each, and AMDGPU.jl's ROCm CI target |
 | AMD RDNA 3 | WMMA, per 32-lane wave | FP16 and BF16 → FP32 at 16×16×16 | AMDGPU.jl | not run |
 | Apple GPUs | software | – | [Metal.jl#1233](https://github.com/JuliaGPU/Metal.jl/pull/1233), merged, has the operands for an adapter | not run |
 | CPU (PoCL) | software | – | – | 127 |
@@ -119,7 +126,19 @@ RTX 4060 and H100 NVL, `wgmma.mma_async` on H200, `tcgen05.mma` on B200, `dpas.8
 - **Exact results.** On Max 1550, 1,650 combinations of workgroup, tile, factor and step matched
   the CPU at 512², 1024², 1031², 2048² and 4096². On the RTX 4060, 373 did at 300², 512² and 4096². On B200, per-element counters confirmed one read
   and one write of C across 16 user-selected panels, and no access for an empty K. PoCL's software
-  selection matched the scalar reference on 676 type pairs.
+  selection matched the scalar reference on 676 type pairs. On MI210, MI250, MI300X and MI350X, every
+  launch of a 1,140-combination sweep at 512² and 4096² that compiled within 15 minutes matched:
+  1,088, 1,106, 1,106 and 1,103. All the rest but one on MI210 and one on MI250 trigger the
+  register warning.
+- **Register warning.** In the AMD sweeps, the 88 launches that need more than twice a lane's 512
+  registers compiled in a median of 10 minutes or more, against 16 to 27 seconds for the others.
+  At 4096² the fastest of them took five times as long as the fastest launch.
+- **`@late_inline`.** On MI250, the five fastest launches of the AMD GPUs compiled in 3 to 10 s
+  instead of 7 to 30 s, and the three slowest in 78 to 340 s instead of 274 to 902 s. They ran
+  within 6% at 512² and 1 to 17% faster at 4096². On the CPU, the four launches timed ran 2 to 11%
+  faster, and the one with factor 1×1 compiled in 375 s instead of 256 s. With software pieces
+  marked too, one CPU launch ran 1.85 times slower. The suite passed 140 checks on MI210 and MI250
+  and 128 on the CPU, and AMDGPU.jl's package suite passed.
 - **Offline compilation.** 30 CUDA warp-instruction cases assembled for SM80 and SM120, and six
   PTX cases were verified for SM70 and SM75. AMD emitted all eight expected instructions for
   gfx1100, gfx90a and gfx942 and passed 1,036 fragment-layout checks. The earlier Ada reproducer
@@ -146,14 +165,14 @@ FP16 tensor peak.
 <tr><td>4096×4096</td><td align="right">158.3</td><td align="right">19,643.4</td><td align="right">602.0</td><td align="right">38.6</td><td align="right">9.3</td><td align="right">10.1</td></tr>
 <tr><td rowspan="2">Max 1550, one stack</td><td rowspan="2" align="right">26.2</td><td rowspan="2" align="right">419.4</td><td>512×512</td><td align="right">58.7</td><td align="right">148.8</td><td align="right">85.9</td><td align="right">1.1</td><td align="right">6.9</td><td align="right">0.75</td></tr>
 <tr><td>4096×4096</td><td align="right">5,384.2</td><td align="right">72,637.1</td><td align="right">2,267.6</td><td align="right">6.1</td><td align="right">7.2</td><td align="right">14.5</td></tr>
-<tr><td rowspan="2">MI210</td><td rowspan="2" align="right">22.6</td><td rowspan="2" align="right">181.0</td><td>512×512</td><td align="right">40.1</td><td align="right">90.2</td><td align="right">76.5</td><td align="right">3.7</td><td align="right">13.2</td><td align="right">1.9</td></tr>
-<tr><td>4096×4096</td><td align="right">1,187.3</td><td align="right">37,934.1</td><td align="right">2,814.5</td><td align="right">64.0</td><td align="right">16.0</td><td align="right">27.0</td></tr>
-<tr><td rowspan="2">MI250, one die</td><td rowspan="2" align="right">22.6</td><td rowspan="2" align="right">181.0</td><td>512×512</td><td align="right">39.5</td><td align="right">96.8</td><td align="right">73.7</td><td align="right">3.8</td><td align="right">12.3</td><td align="right">2.0</td></tr>
-<tr><td>4096×4096</td><td align="right">1,205.5</td><td align="right">39,261.2</td><td align="right">2,836.9</td><td align="right">63.0</td><td align="right">15.5</td><td align="right">26.8</td></tr>
-<tr><td rowspan="2">MI300X</td><td rowspan="2" align="right">163.4</td><td rowspan="2" align="right">1,307.4</td><td>512×512</td><td align="right">33.2</td><td align="right">37.6</td><td align="right">47.9</td><td align="right">0.62</td><td align="right">4.4</td><td align="right">0.43</td></tr>
-<tr><td>4096×4096</td><td align="right">353.8</td><td align="right">9,892.9</td><td align="right">801.5</td><td align="right">29.7</td><td align="right">8.5</td><td align="right">13.1</td></tr>
-<tr><td rowspan="2">MI350X</td><td rowspan="2" align="right">144.2</td><td rowspan="2" align="right">2,300</td><td>512×512</td><td align="right">24.4</td><td align="right">34.5</td><td align="right">41.3</td><td align="right">0.48</td><td align="right">5.4</td><td align="right">0.28</td></tr>
-<tr><td>4096×4096</td><td align="right">183.9</td><td align="right">9,745.7</td><td align="right">700.1</td><td align="right">32.5</td><td align="right">9.8</td><td align="right">8.5</td></tr>
+<tr><td rowspan="2">MI210</td><td rowspan="2" align="right">22.6</td><td rowspan="2" align="right">181.0</td><td>512×512</td><td align="right">41.5</td><td align="right">91.5</td><td align="right">70.7</td><td align="right">3.6</td><td align="right">13.0</td><td align="right">2.1</td></tr>
+<tr><td>4096×4096</td><td align="right">1,212.3</td><td align="right">37,340.0</td><td align="right">2,317.5</td><td align="right">62.6</td><td align="right">16.3</td><td align="right">32.8</td></tr>
+<tr><td rowspan="2">MI250, one die</td><td rowspan="2" align="right">22.6</td><td rowspan="2" align="right">181.0</td><td>512×512</td><td align="right">40.1</td><td align="right">94.0</td><td align="right">68.5</td><td align="right">3.7</td><td align="right">12.6</td><td align="right">2.2</td></tr>
+<tr><td>4096×4096</td><td align="right">1,192.1</td><td align="right">40,233.5</td><td align="right">2,209.9</td><td align="right">63.7</td><td align="right">15.1</td><td align="right">34.4</td></tr>
+<tr><td rowspan="2">MI300X</td><td rowspan="2" align="right">163.4</td><td rowspan="2" align="right">1,307.4</td><td>512×512</td><td align="right">34.2</td><td align="right">36.3</td><td align="right">37.8</td><td align="right">0.60</td><td align="right">4.5</td><td align="right">0.54</td></tr>
+<tr><td>4096×4096</td><td align="right">386.7</td><td align="right">10,075.5</td><td align="right">561.9</td><td align="right">27.2</td><td align="right">8.3</td><td align="right">18.7</td></tr>
+<tr><td rowspan="2">MI350X</td><td rowspan="2" align="right">144.2</td><td rowspan="2" align="right">2,300</td><td>512×512</td><td align="right">25.7</td><td align="right">34.9</td><td align="right">31.9</td><td align="right">0.45</td><td align="right">5.3</td><td align="right">0.37</td></tr>
+<tr><td>4096×4096</td><td align="right">176.9</td><td align="right">9,685.3</td><td align="right">435.2</td><td align="right">33.8</td><td align="right">9.8</td><td align="right">13.7</td></tr>
 <tr><td rowspan="2">H100 NVL</td><td rowspan="2" align="right">60</td><td rowspan="2" align="right">835.5</td><td>512×512</td><td align="right">24.3</td><td align="right">62.7</td><td align="right">35.5</td><td align="right">1.3</td><td align="right">7.1</td><td align="right">0.90</td></tr>
 <tr><td>4096×4096</td><td align="right">301.3</td><td align="right">24,227.2</td><td align="right">2,133.9</td><td align="right">54.6</td><td align="right">9.5</td><td align="right">7.7</td></tr>
 <tr><td rowspan="2">H200</td><td rowspan="2" align="right">67</td><td rowspan="2" align="right">989.5</td><td>512×512</td><td align="right">37.6</td><td align="right">57.0</td><td align="right">34.8</td><td align="right">0.72</td><td align="right">7.0</td><td align="right">0.78</td></tr>
@@ -162,17 +181,17 @@ FP16 tensor peak.
 
 - **Above the FP32 peak.** At 4096² the tensor kernel reaches 228 TFLOP/s on B200,
   60.61 TFLOP/s on Max 1550 and 19.1 TFLOP/s on the RTX 4060 Laptop, where the FP32 peaks are 75,
-  26.2 and 16.0 TFLOP/s.
+  26.2 and 16.0 TFLOP/s. The AMD GPUs reach 1.5 to 2.8 times their FP32 peak.
 - **Hopper.** The H100 NVL row is `mma.sync` at `05bf345`. The H200 row is `wgmma`, which this
   tree selects on Hopper; on the same H200 `mma.sync` takes twice as long at 4096².
-- **rocBLAS is faster.** With the same FP16 inputs, rocBLAS takes two fifths of the tensor
-  kernel's time at 4096² on MI210, MI250 and MI300X and a quarter on MI350X. At 512² it is 1.4 to
-  1.9 times as fast.
+- **rocBLAS is faster.** With the same FP16 inputs, rocBLAS takes about half the tensor kernel's
+  time at 4096² on MI210 and MI250, two thirds on MI300X and two fifths on MI350X. At 512² it is 1.1
+  to 1.7 times as fast.
   [More AMD instructions](#future-extensions)
 - **FP32 vendor GEMMs.** The vendor column is an FP32 GEMM on Max 1550 only. oneMKL reaches 97%
-  of its FP32 peak at 4096². rocBLAS in FP32 selects FP32 MFMA kernels and takes 3,523.3 µs on
-  MI210, 3,659.5 µs on MI250, 1,203.8 µs on MI300X and 1,190.5 µs on MI350X at 4096², 1.3 to
-  1.7 times the tensor kernel's time.
+  of its FP32 peak at 4096². rocBLAS in FP32 selects FP32 MFMA kernels and takes 3,561.9 µs on
+  MI210, 3,647.6 µs on MI250, 1,244.9 µs on MI300X and 1,185.2 µs on MI350X at 4096², 1.5 to
+  2.7 times the tensor kernel's time.
 - **KernelInterface 0.5 at 512².** With #990, constructing a kernel whose workgroup size is a
   run-time value takes 8.4 µs instead of 0.9 µs, and the example constructs its kernel on every
   call. Every row here is on 0.4.
@@ -203,8 +222,8 @@ A factor counts native fragments: 16×8 outputs on NVIDIA, 8×32 on Max 1550 and
 
 | GPU | Matrix | `workgroupsize` | `tile` | `factor` |
 | --- | --- | --- | --- | --- |
-| every GPU but RTX 4060, H100 NVL, H200 and Max 1550 | 512² | `(16, 16)` | `(64, 64)` | `(2, 2)` |
-| RTX PRO 6000 Server, B200, H200, MI210, MI250, MI300X, MI350X | 4096² | `(16, 16)` | `(128, 256)` | `(4, 8)` |
+| RTX PRO 6000 Server, B200 | 512² | `(16, 16)` | `(64, 64)` | `(2, 2)` |
+| RTX PRO 6000 Server, B200, H200 | 4096² | `(16, 16)` | `(128, 256)` | `(4, 8)` |
 | RTX 4060 Laptop | 512² | `(8, 8)` | `(64, 64)` | `(4, 4)` |
 | RTX 4060 Laptop | 4096² | `(8, 8)` | `(128, 64)` | `(4, 2)` |
 | Max 1550 | 512² | `(32, 16)` | `(64, 64)` | `(1, 1)` |
@@ -212,10 +231,18 @@ A factor counts native fragments: 16×8 outputs on NVIDIA, 8×32 on Max 1550 and
 | H100 NVL | 512² | `(8, 8)` | `(32, 32)` | `(2, 2)` |
 | H100 NVL | 4096² | `(8, 8)` | `(128, 64)` | `(4, 8)` |
 | H200 | 512² | `(16, 16)` | `(64, 32)` | `(2, 2)` |
+| MI210 | 512² | `(16, 16)` | `(64, 64)` | `(4, 1)` |
+| MI250 | 512² | `(8, 8)` | `(32, 32)` | `(2, 2)` |
+| MI300X | 512² | `(16, 16)` | `(32, 32)` | `(1, 1)` |
+| MI350X | 512² | `(8, 8)` | `(32, 32)` | `(2, 1)` |
+| MI210, MI250 | 4096² | `(16, 16)` | `(128, 256)` | `(8, 2)` |
+| MI300X | 4096² | `(8, 8)` | `(128, 128)` | `(8, 1)` |
+| MI350X | 4096² | `(16, 16)` | `(256, 256)` | `(8, 4)` |
 
 The first two rows are the example's tile and factor defaults. H100 NVL used `step = 64` at 512²
 and 16 at 4096², H200 128 at 512² and 64 at 4096², RTX 4060 32 at 512² and 16 at 4096², and
-Max 1550 32 at both.
+Max 1550 32 at both. At 512² MI210 and MI350X used 64 and MI250 and MI300X 32. The AMD GPUs used
+16 at 4096².
 
 **Software.**
 
@@ -227,7 +254,7 @@ Max 1550 32 at both.
 | H100 NVL | Julia 1.13.4, CUDACore 6.6.0 (CUDA.jl `main` at `bce7f65`), driver 620.70.10, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_90a` | 0.4 | `05bf345`, 2026-12-20, vendor and previous KA the fastest of three runs, tensor kernel the fastest launch of the sweep |
 | H200 | Julia 1.13.4, CUDACore 6.6.0 (CUDA.jl `main` at `bce7f65`), driver 620.70.10, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_90a` | 0.4 | `05bf345` with `wgmma`, 2026-12-20, vendor and previous KA the fastest of four runs, tensor kernel the fastest launch of the sweep |
 | Max 1550, one stack | Julia 1.13.3, oneAPI.jl `main` at `7638c9a` with the [edit and the register-file option](#dependencies), oneMKL 2026.2.0, Intel compute runtime 25.18.33578 | 0.4 | `er/tensorcores`, vendor and previous KA 2026-12-20, faster of two runs, tensor kernel 2026-12-23, the fastest launch of the sweep |
-| MI210, MI250, MI300X, MI350X | Julia 1.13.4, AMDGPU.jl `main` at `96c2802`, ROCm 10.2.1, rocBLAS 5.8.0 | 0.4 | vendor and previous KA `9fa97d8`, 2026-12-18, the faster of two runs, one run of previous KA on MI250 and MI300X; tensor kernel `5e15c12`, 2026-12-22, the faster of two runs |
+| MI210, MI250, MI300X, MI350X | Julia 1.13.4, AMDGPU.jl `main` at `96c2802`, ROCm 10.2.1, rocBLAS 5.8.0 | 0.4 | `0352e30`, 2026-12-24, vendor and previous KA the faster of two runs, tensor kernel the fastest launch of the sweep |
 
 [Dependencies](#dependencies)
 
@@ -252,6 +279,20 @@ per Xe-core times 64 Xe-cores and 1.6 GHz. One MI250 die is half the card. The R
 3,072 cores times two operations at 2.61 GHz, the clock it held in the timed runs; NVIDIA lists up to
 2.37 GHz. Its tensor peak is for FP32 accumulation, which on Ada is twice the FP32 rate.
 
+## Open issues
+
+- **Long Julia compile times in some cases.** A unit holds A, B and C for each of its pieces, and
+  Julia generates their reads and writes once per piece. With a small factor or a large tile, Julia's
+  type inference and IR generation take minutes: a 512² launch on MI210 with factor 1×1 took 435 s
+  and 7.1 GB. Two pragmatic fixes ease this without removing the per-piece copies:
+  - **Register warning.** It flags the launches that compile for minutes, none of which is among
+    the fastest.
+  - **`@late_inline`.** Julia compiles the per-piece reads and writes once, and LLVM inlines them:
+    compiles were 2 to 4 times faster on MI250. Its [hook](src/gpucompiler_ext.jl) belongs in
+    GPUCompiler, and only the AMD GPUs and the CPU have run it.
+
+  [Results](#hardware-and-testing)
+
 ## Open items
 
 - **RTX 4060 sweep.** It covers 373 of the 1,284 combinations per size, because long steps on
@@ -262,10 +303,9 @@ per Xe-core times 64 Xe-cores and 1.6 GHz. One MI250 die is half the card. The R
 - **This tree.** The Max 1550, the RTX 4060, the four AMD GPUs and the Hopper GPUs have run the branch rebased
   onto `main` and without #990. The RTX PRO and B200 results are from before the rebase. The
   docs build has not run on it either.
-- **NVIDIA and AMD re-runs.** Of the NVIDIA GPUs, only the RTX 4060 has run the reads without
-  bounds checks. The Max 1550's changes to them and to the example's K loop have run only on the
-  Max 1550 and the RTX 4060. The other NVIDIA GPUs and the AMD GPUs will re-run the suite, and
-  their timings with a full parameter sweep.
+- **NVIDIA re-runs.** Of the NVIDIA GPUs, only the RTX 4060 has run the reads without bounds
+  checks and the Max 1550's changes to them and to the example's K loop. The other NVIDIA GPUs
+  will re-run the suite, and their timings with a full parameter sweep.
 - **`wgmma` on an H100.** Only the H200 has run it. The H100s ran `mma.sync`.
 - **KernelInterface 0.5.** NVIDIA has run only on 0.4.
 - **Max 1550 CI target.** It fails oneAPI.jl's own check that another sub-group width throws,
