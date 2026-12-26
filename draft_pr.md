@@ -180,8 +180,8 @@ FP16 tensor peak.
 <tr><td>4096×4096</td><td align="right">176.9</td><td align="right">9,685.3</td><td align="right">438.3</td><td align="right">33.8</td><td align="right">9.8</td><td align="right">13.6</td></tr>
 <tr><td rowspan="2">H100 NVL</td><td rowspan="2" align="right">60</td><td rowspan="2" align="right">835.5</td><td>512×512</td><td align="right">24.6</td><td align="right">64.3</td><td align="right">26.2</td><td align="right">1.3</td><td align="right">7.0</td><td align="right">1.2</td></tr>
 <tr><td>4096×4096</td><td align="right">308.5</td><td align="right">24,246.6</td><td align="right">1,060.6</td><td align="right">53.3</td><td align="right">9.4</td><td align="right">15.5</td></tr>
-<tr><td rowspan="2">H200</td><td rowspan="2" align="right">67</td><td rowspan="2" align="right">989.5</td><td>512×512</td><td align="right">34.3</td><td align="right">58.6</td><td align="right">25.1</td><td align="right">0.79</td><td align="right">6.8</td><td align="right">1.1</td></tr>
-<tr><td>4096×4096</td><td align="right">409.1</td><td align="right">21,868.5</td><td align="right">954.2</td><td align="right">34.0</td><td align="right">9.4</td><td align="right">14.6</td></tr>
+<tr><td rowspan="2">H200</td><td rowspan="2" align="right">67</td><td rowspan="2" align="right">989.5</td><td>512×512</td><td align="right">24.5</td><td align="right">57.3</td><td align="right">27.6</td><td align="right">1.1</td><td align="right">7.0</td><td align="right">0.98</td></tr>
+<tr><td>4096×4096</td><td align="right">228.1</td><td align="right">21,331.1</td><td align="right">920.6</td><td align="right">60.9</td><td align="right">9.6</td><td align="right">15.1</td></tr>
 </table>
 
 - **Above the FP32 peak.** At 4096² the tensor kernel reaches 228 TFLOP/s on B200,
@@ -231,9 +231,10 @@ A factor counts native fragments: 16×8 outputs on NVIDIA, 8×32 on Max 1550 and
 | RTX 4060 Laptop | 4096² | `(8, 8)` | `(128, 64)` | `(4, 2)` |
 | Max 1550 | 512² | `(32, 16)` | `(64, 64)` | `(1, 1)` |
 | Max 1550 | 4096² | `(16, 16)` | `(128, 256)` | `(4, 4)` |
-| H100 NVL, H200 | 512² | `(16, 16)` | `(64, 32)` | `(4, 4)` |
+| H100 NVL | 512² | `(16, 16)` | `(64, 32)` | `(4, 4)` |
+| H200 | 512² | `(16, 16)` | `(64, 32)` | `(1, 1)` |
 | H100 NVL | 4096² | `(16, 16)` | `(128, 256)` | `(8, 2)` |
-| H200 | 4096² | `(16, 16)` | `(128, 256)` | `(4, 2)` |
+| H200 | 4096² | `(16, 16)` | `(128, 256)` | `(4, 8)` |
 | MI210 | 512² | `(8, 8)` | `(32, 32)` | `(1, 1)` |
 | MI250 | 512² | `(8, 8)` | `(32, 32)` | `(2, 1)` |
 | MI300X, MI350X | 512² | `(16, 16)` | `(32, 32)` | `(2, 1)` |
@@ -255,7 +256,7 @@ ignores the factor.
 | RTX 4060 Laptop | Julia 1.13.3, CUDACore 6.6.0, driver 616.56 on Windows 11, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_89` | 0.4 | `b67bb3d`, 2026-12-23, faster of two runs, tensor kernel the fastest launch of the sweep |
 | B200 | Julia 1.13.3, CUDACore 6.6.0, driver 620.70.06, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_100a` | 0.4 | `er/tensorcores`, 2026-12-19, faster of two runs |
 | H100 NVL | Julia 1.13.4, CUDACore 6.6.0 (CUDA.jl `main` at `bce7f65`), driver 620.70.10, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_90a` | 0.4 | `b67bb3d`, 2026-12-24, vendor and previous KA the faster of two runs, tensor kernel the fastest launch of the sweep |
-| H200 | Julia 1.13.4, CUDACore 6.6.0 (CUDA.jl `main` at `bce7f65`), driver 620.70.10, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_90a` | 0.4 | `b67bb3d`, 2026-12-25, vendor and previous KA the faster of two runs, tensor kernel the fastest launch of the sweep |
+| H200 | Julia 1.13.4, CUDACore 6.6.0 (CUDA.jl `main` at `bce7f65`), driver 620.70.10, `ptxas` 13.5.79, cuBLAS 13.11.0, `sm_90a` | 0.4 | `b67bb3d`, 2026-12-26, each kernel timed alone: vendor and previous KA the faster of two runs, tensor kernel the fastest of the sweep's five fastest launches |
 | Max 1550, one stack | Julia 1.13.3, oneAPI.jl `main` at `7638c9a` with the [edit and the register-file option](#dependencies), oneMKL 2026.2.0, Intel compute runtime 25.18.33578 | 0.4 | `er/tensorcores`, vendor and previous KA 2026-12-20, faster of two runs, tensor kernel 2026-12-23, the fastest launch of the sweep |
 | MI210, MI250, MI300X, MI350X | Julia 1.13.4, AMDGPU.jl `main` at `96c2802`, ROCm 10.2.1, rocBLAS 5.8.0 | 0.4 | vendor and previous KA `0352e30`, 2026-12-24, the faster of two runs; tensor kernel `96bde4a`, 2026-12-26, the fastest launch of the sweep |
 

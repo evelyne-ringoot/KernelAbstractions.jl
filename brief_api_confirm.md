@@ -70,9 +70,11 @@ From the H100 NVL and H200 runs. [Their results](draft_pr.md#performance-results
   15 minutes. Give each combination a time limit and count these apart from failures.
 - **Peaks.** The draft lists H100 NVL and H200. An H100 SXM has 989.5 TFLOP/s of dense FP16 and
   67 of FP32.
-- **Timing.** Record the node and the GPU clocks. On H200s, cuBLAS took 263 to 409 µs at 4096²
+- **Timing.** Record the node and the GPU clocks. On H200s, cuBLAS took 228 to 409 µs at 4096²
   on different nodes, and on one node the default launch took 15% longer in the benchmark, which
-  interleaves the three columns, than alone.
+  interleaves the three columns, than alone. The draft's H200 row times each kernel alone, at the
+  full 1,980 MHz. On a shared preemptable H100 node the GPU was idle most of the time and the
+  timings were unusable: check that the median is close to the minimum.
 - **Setup.** Nodes with different drivers need separate compiled caches, for instance one
   `JULIA_DEPOT_PATH` entry per driver. In a copied environment, Julia 1.13's `Pkg.test` requires
   the `[sources]` paths of Project.toml to match the Manifest's.
