@@ -63,6 +63,9 @@ end
 # The largest declared K that the software path compiles without a warning.
 const MXU_SOFTWARE_MAX_K = 8
 
+# A work-item's 32-bit registers, set in KA's extensions. Without a count, KA does not warn.
+mxu_registers(backend) = nothing
+
 function mxu_workgroup_config(backend, types, shape, factor, items, declarations = 1)
     types isa Tuple{Type, Type} || throw(ArgumentError("expected MXU input and accumulator types (TA,TC), got $types"))
     shape isa NTuple{3, Integer} && all(>(0), shape) ||
@@ -86,6 +89,14 @@ function mxu_workgroup_config(backend, types, shape, factor, items, declarations
     if inst <: MXUConfig
         per_owner = mxu_piece_shape(shape[1:2], mxu_shape(inst())[1:2], factor)
         inst = MXUConfig{per_owner..., shape[3], TA, TC, width, inst}
+        # A unit holds A (m×k), B (k×n) and C (m×n) for each of its pieces. Beyond twice its
+        # registers, the kernel spills and compiles slowly.
+        (m, n), k = per_owner, shape[3]
+        pieces = cld(prod(cld.(shape[1:2], per_owner)), cld(items, width))
+        words = pieces * ((m + n) * k * sizeof(TA) + m * n * sizeof(TC)) ÷ 4width
+        registers = mxu_registers(backend)
+        registers !== nothing && words > 2registers &&
+            @warn "Each work-item holds $words registers of A, B and C, more than twice its $registers, so the kernel spills and compiles slowly. Use a larger factor or workgroup, or a smaller tile or K." maxlog = 1 _id = (:workgroup_mxu_registers, typeof(backend), shape, factor, items) _group = :mxu_registers
     end
     return tile{inst}()
 end

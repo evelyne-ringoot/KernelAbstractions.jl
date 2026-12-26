@@ -24,6 +24,8 @@ function instruction_family()
     return startswith(arch, r"gfx9(0a|4|5)") && width == 64 ? MFMAConfig : nothing
 end
 mxu_shapes(::AMDGPU.ROCBackend, TA::Type, TC::Type) = instruction_shapes(instruction_family(), TA, TC)
+# CDNA 2–4 give a lane 256 vector and 256 accumulation registers, other GPUs 256 vector registers.
+KernelAbstractions.mxu_registers(::AMDGPU.ROCBackend) = instruction_family() === MFMAConfig ? 512 : 256
 instruction_shapes(family, TA, TC) = ()
 
 # AMDGPU.jl wraps WMMA and MFMA registers in fragment types at the instruction boundary.

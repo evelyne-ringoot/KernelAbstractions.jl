@@ -550,6 +550,10 @@ function workgroup_mxu_tests(backend, AT)
         deep = KernelAbstractions.MXU_SOFTWARE_MAX_K + 1
         @test_logs (:warn, r"Computing MXU tiles in software") (:warn, r"Declare K ≤") (plan((Int32, Int32), (2, 3, deep)), plan((Int32, Int32), (2, 3, deep)))
         @test_logs (:warn, r"Computing MXU tiles in software") plan((Int32, Int32), (2, 3, deep - 1))
+        # A tile that needs more than twice a work-item's registers warns.
+        if KernelAbstractions.mxu_registers(b) !== nothing
+            @test_logs (:warn, r"more than twice") match_mode = :any plan((Int32, Int32), (256, 256, 4))
+        end
         @test_throws ArgumentError plan((String, Float32))
         @test_throws ArgumentError plan((Int32, Bool))
         @test_throws ArgumentError plan((Float32, Complex{Bool}))

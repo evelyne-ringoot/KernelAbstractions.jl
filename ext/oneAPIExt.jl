@@ -39,6 +39,8 @@ mxu_shapes(b::oneAPIBackend, ::Type{Float16}, ::Type{Float32}) = map(s -> (s[1],
 # `er/register-file` of github.com/evelyne-ringoot/oneAPI.jl; without it, kernels keep 128.
 # The second method resolves an ambiguity with KA's method for static workgroup sizes.
 const large_registers = hasfield(oneAPI.oneAPICompilerParams, :register_file) ? (; register_file = :large) : (;)
+# A work-item holds one 32-bit lane of each register.
+KA.mxu_registers(::oneAPIBackend) = isempty(large_registers) ? 128 : 256
 width(::KA.MXULaunch{T, W, C, Items}) where {T, W, C, Items} =
     isempty(shapes()) ? (;) : (; sub_group_size = 16, (Items <= 512 ? large_registers : (;))...)
 KA.compiler_options(::KA.Kernel{oneAPIBackend}, launch::KA.MXULaunch) = width(launch)

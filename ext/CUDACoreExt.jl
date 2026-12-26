@@ -12,6 +12,7 @@ using LLVM.Interop: @typed_ccall
 using CUDACore: @asmcall, CUDABackend, BFloat16, AS, CuDeviceArray, CuDeviceMatrix, CG
 
 mxu_software_type(::CUDABackend, ::Type{BFloat16}) = true
+KA.mxu_registers(::CUDABackend) = 255
 
 ## mma.sync warp register fragments
 
