@@ -27,16 +27,10 @@ tile_shape(shape::Tuple) = shape
         ct = view(C, tile_axis(C, 1, gr, m), tile_axis(C, 2, gc, n))
         mxu_load!(c, ct)
         # A tile inside C reads its whole steps of A and B under `@inbounds`, without checks.
-        # Each step's loads follow the previous multiply, so the two overlap.
         whole = length(rows) == m && length(cols) == n ? size(A, 2) ÷ Step : 0
-        if whole > 0
-            @inbounds mxu_load!(a, view(A, rows, step_axis(A, 2, 1, Step)))
-            @inbounds mxu_load!(b, view(B, step_axis(B, 1, 1, Step), cols))
-            for k in 2:whole
-                mxu_muladd!(c, a, b)
-                @inbounds mxu_load!(a, view(A, rows, step_axis(A, 2, k, Step)))
-                @inbounds mxu_load!(b, view(B, step_axis(B, 1, k, Step), cols))
-            end
+        for k in 1:whole
+            @inbounds mxu_load!(a, view(A, rows, step_axis(A, 2, k, Step)))
+            @inbounds mxu_load!(b, view(B, step_axis(B, 1, k, Step), cols))
             mxu_muladd!(c, a, b)
         end
         for k in (whole + 1):steps

@@ -55,7 +55,7 @@ It holds the region last loaded into it. Operations change it in place.
 """
 struct MXUArea{Side, Workspace, Values <: AbstractVector, Dims <: AbstractVector{Int}}
     work::Workspace
-    values::Values  # one value per resident slot, see `mxu_resident_fragments`
+    values::Values  # the lane's fragments, see `mxu_resident_fragments`
     dims::Dims      # the size of the region last loaded
 end
 @inline MXUArea{Side}(work::W, values::V, dims::D) where {Side, W, V, D} = MXUArea{Side, W, V, D}(work, values, dims)
@@ -156,16 +156,27 @@ end
 @inline mxu_index(area::MXUArea) = mxu_index(area.work)
 @inline mxu_count(area::MXUArea) = mxu_count(area.work)
 
-@inline function mxu_resident_fragments(f::F, work) where {F}
-    op, (m, n, k) = mxu_operation(work)
+# The block tile is a rows×cols grid of p×q blocks of instruction tiles. The units form a um×un
+# grid, with um = gcd(rows, units). Unit u (from 0) takes block rows `u % um + r * um` and block
+# columns `u ÷ um + c * un`, for r < R and c < C. A holds a value per block row, B per block
+# column and C per block. Calls `f(op, index, i, j, (r + 1, c + 1))` for each value of `side`
+# in column-major order, where (i, j) is the first element of its block.
+@inline function mxu_resident_fragments(f::F, work, ::Val{S}) where {F, S}
+    op, (m, n, _) = mxu_operation(work)
     M, N, _ = mxu_shape(work)
-    rows, owners = cld(M, m), mxu_count(work)
-    return ntuple(Val(cld(rows * cld(N, n), owners))) do slot
+    rows, units = cld(M, m), mxu_count(work)
+    um = mxu_gcd(rows, units)
+    un = units ÷ um
+    R, C = S === :b ? 1 : rows ÷ um, S === :a ? 1 : cld(cld(N, n), un)
+    u = mxu_index(work) - 1
+    return ntuple(Val(R * C)) do index
         @inline
-        tile = mxu_index(work) - 1 + (slot - 1) * owners
-        return @inline f(op, slot, tile % rows * m + 1, tile ÷ rows * n + 1, k)
+        r, c = (index - 1) % R, (index - 1) ÷ R
+        return @inline f(op, index, (u % um + r * um) * m + 1, (u ÷ um + c * un) * n + 1, (r + 1, c + 1))
     end
 end
+# Folds on every backend, unlike Base's `gcd`, which calls `abs` that SPIR-V backends override.
+Base.@assume_effects :foldable mxu_gcd(a, b) = iszero(b) ? a : mxu_gcd(b, a % b)
 
 # The rectangle of A, B or C that a unit's piece at (i, j) covers, and the declared size of each side.
 @inline mxu_origin(::Val{:a}, i, j) = (i, 1)
@@ -210,14 +221,14 @@ Base.size(::MXUEmpty) = (0, 0)
 @inline mxu_types(::MXUConfig{M, N, K, TA, TC}) where {M, N, K, TA, TC} = (TA, TC)
 @inline mxu_types(work::MXUWorkspace) = mxu_types(work.cfg)
 
-@inline mxu_initial_values(work, side) = mxu_resident_fragments((op, _, _, _, _) -> mxu_initial(op, side), work)
+@inline mxu_initial_values(work, side) = mxu_resident_fragments((op, _, _, _, _) -> mxu_initial(op, side), work, side)
 
 # `@kernel` allocates each area's storage and fills it here. `ntuple` in
-# `mxu_resident_fragments` gives each slot a constant index, so the storage stays in registers.
-@inline function mxu_area(work, ::Val{S}, initial, values, dims) where {S}
+# `mxu_resident_fragments` gives each value a constant index, so the storage stays in registers.
+@inline function mxu_area(work, side::Val{S}, initial, values, dims) where {S}
     area = MXUArea{S}(work, values, dims)
-    mxu_resident_fragments(work) do _, slot, _, _, _
-        @inbounds values[slot] = initial[slot]
+    mxu_resident_fragments(work, side) do _, index, _, _, _
+        @inbounds values[index] = initial[index]
         return nothing
     end
     mxu_dims!(area, (0, 0))
@@ -248,9 +259,9 @@ Base.@propagate_inbounds function mxu_load!(area::MXUArea{S}, X::AbstractMatrix)
     return nothing
 end
 @inline function mxu_load_pieces!(area, side, X, whole)
-    mxu_resident_fragments(area.work) do op, slot, i, j, _
+    mxu_resident_fragments(area.work, side) do op, index, i, j, _
         origin = whole ? mxu_inside(area.work, op, i, j) : (i, j)
-        @inbounds area.values[slot] = mxu_reload(op, side, X, mxu_origin(side, origin...)..., area.values[slot])
+        @inbounds area.values[index] = mxu_reload(op, side, X, mxu_origin(side, origin...)..., area.values[index])
         return nothing
     end
     return nothing
@@ -266,9 +277,9 @@ agree: `(m,k)` for A, `(k,n)` for B and `(m,n)` for C. An empty K leaves `c` unc
     (m, k), (k2, n) = mxu_dims(a), mxu_dims(b)
     k == k2 && mxu_dims(c) == (m, n) || mxu_dimension_error(c.work)
     iszero(k) && return nothing
-    mxu_resident_fragments(c.work) do op, slot, i, j, _
+    mxu_resident_fragments(c.work, Val(:c)) do op, index, i, j, (row, col)
         if i <= m && j <= n
-            @inbounds c.values[slot] = mxu_muladd(op, a.values[slot], b.values[slot], c.values[slot])
+            @inbounds c.values[index] = mxu_muladd(op, a.values[row], b.values[col], c.values[index])
         end
         return nothing
     end
@@ -283,8 +294,8 @@ work-item can read `C` on return.
 """
 @inline function mxu_store!(C::AbstractMatrix, c::MXUArea{:c})
     size(C) == mxu_dims(c) || mxu_dimension_error(c.work)
-    mxu_resident_fragments(c.work) do op, slot, i, j, _
-        mxu_store!(op, C, i, j, @inbounds c.values[slot])
+    mxu_resident_fragments(c.work, Val(:c)) do op, index, i, j, _
+        mxu_store!(op, C, i, j, @inbounds c.values[index])
     end
     KI.barrier()
     return nothing
