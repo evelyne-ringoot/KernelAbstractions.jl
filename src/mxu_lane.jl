@@ -55,10 +55,11 @@ Base.size(tile::MXUTileView) = tile.size
         f(instruction, tile, (x - 1) * shape[r] + 1, (y - 1) * shape[s] + 1, map(c -> c[x][y], c)...)
     end
 end
-@inline mxu_load_a(cfg::LaneMXU, A, i, j) = mxu_map_fragments(mxu_load_a, cfg, A, i, j, Val((1, 3)))
-@inline mxu_load_b(cfg::LaneMXU, B, i, j) = mxu_map_fragments(mxu_load_b, cfg, B, i, j, Val((3, 2)))
-@inline mxu_load_c(cfg::LaneMXU, C, i, j) = mxu_map_fragments(mxu_load_c, cfg, C, i, j, Val((1, 2)))
-@inline mxu_store!(cfg::LaneMXU, C, i, j, c) =
+# Compiled once for all of a unit's pieces, not once per piece (see `@late_inline`).
+@late_inline mxu_load_a(cfg::LaneMXU, A, i, j) = mxu_map_fragments(mxu_load_a, cfg, A, i, j, Val((1, 3)))
+@late_inline mxu_load_b(cfg::LaneMXU, B, i, j) = mxu_map_fragments(mxu_load_b, cfg, B, i, j, Val((3, 2)))
+@late_inline mxu_load_c(cfg::LaneMXU, C, i, j) = mxu_map_fragments(mxu_load_c, cfg, C, i, j, Val((1, 2)))
+@late_inline mxu_store!(cfg::LaneMXU, C, i, j, c) =
     (mxu_map_fragments(mxu_store!, cfg, C, i, j, Val((1, 2)), c); nothing)
 @inline function mxu_muladd(cfg::LaneMXU, a, b, c)
     instruction, _, (P, Q, _) = mxu_instruction_grid(cfg)

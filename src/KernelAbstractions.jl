@@ -687,6 +687,7 @@ end
 include("macros.jl")
 include("groupreduction.jl")
 include("extras/extras.jl")
+include("gpucompiler_ext.jl")
 include("mxu.jl")
 include("mxu_lane.jl")
 include("mxu_fallback.jl")

@@ -122,7 +122,8 @@ mxu_words(::Type{T}, R::Type{Tuple{W, Vararg{W, N}}}) where {T, W, N} =
 @inline mxu_word(::Type{Tuple{VecElement{T}, Vararg{VecElement{T}, N}}}, x::Tuple{T, Vararg{T, N}}) where {T, N} =
     map(VecElement, x)
 
-@inline function mxu_load_operand(layout::MXURegisterLayout{T, R}, X, i, j) where {T, R}
+# Compiled once for all of a tile's registers, not once per register (see `@late_inline`).
+@late_inline function mxu_load_operand(layout::MXURegisterLayout{T, R}, X, i, j) where {T, R}
     W, count = mxu_words(T, R)
     per = sizeof(W) ÷ sizeof(T)
     words = ntuple(Val(count)) do word
