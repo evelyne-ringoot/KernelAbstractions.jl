@@ -304,9 +304,10 @@ per Xe-core times 64 Xe-cores and 1.6 GHz. One MI250 die is half the card. The R
 - **This tree.** The Max 1550, the RTX 4060, the four AMD GPUs and the Hopper GPUs have run the branch rebased
   onto `main` and without #990. The RTX PRO and B200 results are from before the rebase. The
   docs build has not run on it either.
-- **NVIDIA re-runs.** Of the NVIDIA GPUs, only the RTX 4060 has run the reads without bounds
-  checks and the Max 1550's changes to them and to the example's K loop. The other NVIDIA GPUs
-  will re-run the suite, and their timings with a full parameter sweep.
+- **Re-runs.** Of the NVIDIA GPUs, only the RTX 4060 has run the reads without bounds checks and
+  the Max 1550's changes to them and to the example's K loop. The unit grid and the example's
+  load-then-multiply steps have run only on the RTX PRO and B200. The NVIDIA, AMD and Max 1550
+  GPUs will re-run the suite, and their timings with a full parameter sweep.
 - **`wgmma` on an H100.** Only the H200 has run it. The H100s ran `mma.sync`.
 - **KernelInterface 0.5.** NVIDIA has run only on 0.4.
 - **Max 1550 CI target.** It fails oneAPI.jl's own check that another sub-group width throws,
@@ -316,6 +317,13 @@ per Xe-core times 64 Xe-cores and 1.6 GHz. One MI250 die is half the card. The R
   an accumulator. It has not happened again in about 87,000 launches on c551 nodes and is set aside
   for now.
 - **RDNA 3.** Compiled for gfx1100, never run.
+- **Terms.** A terminology pass is pending: code, docs and messages use several words for the
+  same MXU concepts, and will use one term each before merge.
+- **`MXUColumn`.** Its two forms overlap: `MXUColumn(col)` (Intel) and `MXUColumn(position)`
+  (NVIDIA's B) differ only in what one vector load covers, where the column offset is added and how
+  a misaligned region is read. A prototype with one form, where a rule gives what one load covers,
+  is 10 lines shorter but changes the NVIDIA and Intel code. Find one abstraction for both, and time
+  it on both.
 - **Upstream.** #990 is open, the oneAPI.jl and AMDGPU.jl PRs are merged but not released, and oneAPI.jl's
   `main` needs KernelInterface 0.5.
   [Dependencies](#dependencies)
@@ -426,6 +434,9 @@ on 0.4 and moves to 0.5 by a rebase once #990 merges. It needs:
 
 ## Future extensions
 
+- **KernelInterface 0.5.** Rebase the branch onto KernelInterface 0.5 once
+  [#990](https://github.com/JuliaGPU/KernelAbstractions.jl/pull/990) merges. The port has run on
+  `er/tensorcores_intel_ki05`. [Dependencies](#dependencies)
 - **Unaligned shared panels.** `tcgen05` and `wgmma` copy A and B into shared memory 16 bytes at
   a time, which needs 16-byte aligned columns. Otherwise each element is copied alone: at 1031²
   `wgmma` takes 213.4 µs on the H200 and `mma.sync` 108.0 µs. Aligned reads shifted into place

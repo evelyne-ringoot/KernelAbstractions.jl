@@ -1,4 +1,4 @@
-# Re-running after the Max 1550 changes (NVIDIA, AMD)
+# Re-running after the Max 1550 changes (NVIDIA, AMD, Intel)
 
 The Max 1550 work changed the shared reads and the example's K loop. Re-run the suite and the
 timings on your device and write the results into [the PR draft](draft_pr.md#performance-results).
@@ -12,11 +12,26 @@ current API: record this revision's numbers, not comparisons with older revision
   code of every register layout. [Loads](src/mxu_workgroup.jl)
 - **The example's K loop.** A whole step is a range of constant length, `step_axis`, so the
   checks of its loads move out of the loop. [Example](examples/tensor_matmul_optimized.jl)
+- **NVIDIA B loads.** On `mma.sync`, each FP16, BF16, Int8 and UInt8 B register is read with one
+  32-bit load when the B region allows 4-byte aligned reads, and element by element otherwise.
+  This changes the register path's code on every NVIDIA GPU, including Hopper's `mma.sync`.
+  [Loads](src/mxu.jl) · [CUDA source](ext/CUDACoreExt.jl)
+- **Launch parameters.** `optimized_matmul!` and the benchmark have no defaults: pass
+  `step`, `workgroupsize`, `tile` and `factor`.
+- **Unit grid.** The units form a grid over the block tile's p×q blocks of instruction tiles, and
+  each unit loads A once per row of its blocks and B once per column. Where a unit holds several
+  blocks, this changes the generated code on every device. [Assignment](src/mxu_workgroup.jl)
+- **The example's whole steps.** Each whole step loads A and B, then multiplies; the next step's
+  loads no longer precede the previous multiply. This changes the code of every launch on every
+  device, so the Max 1550 re-runs its timings too. [Example](examples/tensor_matmul_optimized.jl)
 - **Intel only.** Workgroups of up to 512 work-items get 256 registers per thread.
   [Intel source](ext/oneAPIExt.jl)
 
 ## Run
-1. **The MXU suite** and your CI target, as in your brief.
+1. **The MXU suite** and your CI target, as in your brief, on Julia 1.13 and on Julia 1.10, the
+   oldest version CI covers. Time everything below on Julia 1.13, as the RTX PRO and B200 did, so
+   that all devices compare on one version. On 1.10, a block-count computation that Julia fails to
+   evaluate at compile time shows as a compile error (`InvalidIRError` on Intel).
 2. **The dense benchmark** on `er/tensorcores` with the fastest parameters of the sweep (step 3)
    for each size, and `optimized_matmul!` with the same parameters on `2a00ef8`, the revision
    before these changes, on the same node, each in its own process. The benchmark has no default

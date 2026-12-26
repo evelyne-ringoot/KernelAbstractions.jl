@@ -333,11 +333,13 @@ $(read(path, String))
   pair. An unsupported precision produces a launch-time error.
 - The default lets the backend group native instructions. On the lane-based schedule,
   the optional
-  `@mxumem (TA, TC) (M, N, K) factor=(p,q)` requests `p×q` native instructions per
-  cooperating unit. For example, a warp using a `16×8` instruction with
-  `factor=(2,2)` owns a `32×16` output piece at a time. Eight pieces cover a `64×64`
-  output. Units take additional pieces when needed and share workgroup synchronization
-  even if some have no piece. Each piece holds the declared `K`.
+  `@mxumem (TA, TC) (M, N, K) factor=(p,q)` makes a cooperating unit take adjacent
+  instruction tiles in `p×q` blocks. An instruction tile is the C block of one instruction.
+  For example, `mma.sync.m16n8k16` is one instruction, executed by one unit of 32 lanes. It
+  computes `C[16×8] += A[16×16] · B[16×8]`, so its instruction tile is 16×8. `factor=(2,8)`
+  makes one unit compute 2 instruction tiles down and 8 across, a 32×64 block of C. Two such
+  blocks cover a `64×64` output. Units take more blocks when needed and share workgroup
+  synchronization even if some have none. Each block holds the declared `K`.
   B200's whole-workgroup instruction uses its native grouping for any `factor`.
 
 For any of the three areas, [`mxu_shape(c)`](@ref KernelAbstractions.mxu_shape) returns the

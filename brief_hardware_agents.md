@@ -5,6 +5,11 @@ MI210, MI250, MI300X and MI350X have computed correct products with MFMA from th
 no RDNA 3 card has run it.
 [MXU abstraction guidelines](MXU.md#reviewing-mxu-abstractions) · [AMD adapter](ext/AMDGPUExt.jl) · [Current validation results](draft_pr.md#hardware-and-testing)
 
+Always follow [MXU.md](MXU.md) in code, notes and reports: use its [terms](MXU.md#terms) and
+review every change with its [abstraction guidelines](MXU.md#reviewing-mxu-abstractions). Always
+think in abstractions: before adding a type, branch or helper, look for an existing concept that
+expresses the same behavior, and make a backend's difference a method, not a branch.
+
 Use the `er/tensorcores` revision. The caller declares `a, b, c = @mxumem (TA, TC) (M, N, K)`,
 selects the regions and loops over its K steps with `mxu_load!`, `mxu_muladd!(c, a, b)` and a
 final `mxu_store!(C, c)`. These retain every output fragment a wave owns across the steps.
@@ -155,20 +160,35 @@ on CUDA.jl and oneAPI.jl. Run the suite and the fastest launches of the
 ## Open changes
 
 - **B-word vector loads on AMD.** Each MFMA and WMMA B register holds consecutive K rows of one
-  column, as NVIDIA's `mma.sync` B words do. To opt in, add the first line after
-  ext/AMDGPUExt.jl:54, inside the `@eval` loop, and the second at top level:
+  column, as NVIDIA's `mma.sync` B words do. AMD's register is one `MXUVec`, which `mxu_words`
+  splits into elements, so a column layout alone gives vector loads only to FP32 MFMA. This draft
+  reads every B register with vector loads. In src/mxu.jl, add after `mxu_words`:
+
+  ```julia
+  # A column run is a word of a tuple register, or a whole vector register.
+  mxu_runs(T, R) = mxu_words(T, R)
+  mxu_runs(T, R::Type{<:MXUVec}) = (R, 1)
+  ```
+
+  and use `mxu_runs` instead of `mxu_words` in `mxu_run` and in the `mxu_load_operand` method for
+  `MXUColumn{<:Function}`, and in the `MXUColumn` comment. NVIDIA's registers are tuples of
+  `MXUVec`, so its code does not change. Then add the first line after ext/AMDGPUExt.jl:54,
+  inside the `@eval` loop, and the second at top level:
 
   ```julia
   @inline mxu_operand(cfg::$cfg, ::Val{:b}, lane) = MXURegisterLayout($TA, $R, KernelAbstractions.MXUColumn(reverse ∘ mxu_operand(cfg, Val(:a), lane).position))
   KernelAbstractions.mxu_dense(X::AMDGPU.ROCDeviceArray{T, 2}) where {T} = KernelAbstractions.MXUDense(pointer(X), sizeof(T) * size(X, 1), size(X))
   ```
 
-  Only FP32 MFMA, whose register is one `Float32`, then reads vectors. `mxu_words` splits an
-  `MXUVec` register into its elements, so the FP16 and BF16 registers keep element reads until
-  `MXUColumn` can take an `MXUVec` as one word. Check in the ISA that each register is one load:
-  on NVIDIA, LLVM merged it with the fallback's element loads until `mxu_load_vector` read it
-  with assembly. This changes AMD's generated code. Before it lands, re-run the suite and the
-  timings of the [confirmation brief](brief_api_confirm.md) on AMD.
+  Without a GPU, in a copy that also had a since-dropped out-of-line fallback, the layouts and
+  reads matched element reads in 5,893 checks, and gfx942 and gfx1100 compiled one B register to
+  one `global_load_dwordx2` (MFMA FP16, BF16), one `global_load_dword` (MFMA FP32) or two
+  `global_load_b128` (WMMA). To test on AMD:
+  1. Check in the ISA of the suite's 64×64×64 update that each B register of a whole step is read
+     as above.
+  2. Run the suite and the timings of the [confirmation brief](brief_api_confirm.md), with and
+     without the draft, best against best.
+  3. Report to the user. Commit nothing.
 
 ## Report
 

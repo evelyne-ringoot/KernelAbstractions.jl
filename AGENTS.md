@@ -1,7 +1,17 @@
 # Working on MXUs
 
 When changing or reviewing the matrix multiply-accumulate implementation, follow the
-[MXU abstraction guidelines](MXU.md#reviewing-mxu-abstractions).
+[MXU abstraction guidelines](MXU.md#reviewing-mxu-abstractions). Use the [MXU terms](MXU.md#terms)
+in code, comments, docs, briefs, reports and the PR draft. Existing inconsistencies are listed in
+the [terminology brief](brief_terminology.md), to be fixed before merge.
+
+# Working practice
+
+- Keep a running notes file outside the repository: what you have established, the jobs you
+  submitted and why, findings so far and what remains. Another agent must be able to continue
+  from it and your logs if you are interrupted.
+- Judge performance by a parameter sweep's fastest launch against the other side's fastest.
+  Defaults don't matter.
 
 # Running on hardware
 
@@ -9,8 +19,8 @@ Each device has a handoff brief. Follow the brief for the device you have, sched
 and GPU runs on that cluster, and record the results in the [PR draft](draft_pr.md).
 [AMD and NVIDIA](brief_hardware_agents.md) · [Stampede3 cluster](stampede3.md)
 
-After the Max 1550 changes, NVIDIA and AMD re-run the suite and their timings with the
-[confirmation brief](brief_api_confirm.md).
+After the Max 1550 changes, the unit grid and the example's new K loop, NVIDIA, AMD and the Max 1550
+re-run the suite and their timings with the [confirmation brief](brief_api_confirm.md).
 
 # Wrapping more instructions in a backend package
 

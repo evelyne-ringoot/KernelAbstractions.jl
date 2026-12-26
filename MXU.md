@@ -6,6 +6,25 @@ regions. `mxu_load!` puts a region into an area, `mxu_muladd!` adds `a * b` to `
 Each call changes its area in place.
 [Kernel guide](docs/src/kernels.md) · [API summary](draft_pr.md#proposal) · [Basic example](examples/tensor_matmul.jl) · [Tunable example](examples/tensor_matmul_optimized.jl) · [Shared C example](examples/tensor_matmul_shared.jl)
 
+## Terms
+
+- **Block tile:** the part of C that one workgroup computes, `(M,N)` of `@mxumem`.
+- **Instruction tile:** the C block of one MXU instruction. For example, `mma.sync.m16n8k16` is one
+  instruction, executed by one unit of 32 lanes. It computes `C[16×8] += A[16×16] · B[16×8]`, so
+  its instruction tile is 16×8.
+- **Unit:** the lanes that execute one MXU instruction together (`mxu_index`, `mxu_count`, `mxu_width`).
+- **Factor:** `factor=(p,q)` makes a unit take adjacent instruction tiles in p×q blocks. With
+  `mma.sync.m16n8k16`, `factor=(2,8)` makes one unit compute 2 instruction tiles down and 8 across,
+  a 32×64 block of C.
+- **Fragment:** one lane's registers of an instruction tile's A, B or C.
+- **Region:** the part of A, B or C that the caller passes to `mxu_load!` or `mxu_store!`.
+
+Code, comments and docs outside a backend say unit, not warp, wavefront or subgroup. Those only
+give the number of lanes in a backend's unit. Fragments live in a unit's registers, so only the
+instruction tiles one unit computes can reuse them. Don't say piece: write "the unit's instruction
+tiles", or "a p×q block of instruction tiles" where the grouping matters. The
+[terminology brief](brief_terminology.md) lists where these terms are not used yet.
+
 ## Reviewing MXU abstractions
 
 For each type, branch and helper, ask “Is there a simpler way to express the same behavior?”
@@ -44,6 +63,17 @@ macros for syntax.
   `@generated` for answers that depend on a type's structure.
 - Test the contract with one suite that takes the implementation as an argument.
 - Keep `@inline`, `@noinline` and function barriers apart from the design, with a comment saying why.
+- On CUDA and oneAPI, a function that Julia does not inline stays a call: GPUCompiler's LLVM
+  pipeline inlines only `alwaysinline` functions, and Julia's `@inline` sets no LLVM attribute.
+  Removing `@inline` from MXU code made tuned RTX kernels 2–8× slower. AMDGPU compiles with
+  `always_inline=true`, so Julia inlines every call there.
+- Keep changes to GPUCompiler or Julia out of this PR: they change every package's kernels. A way
+  to let Julia keep a call that LLVM then inlines must be opt-in per function. The cut that was
+  measured is the per-instruction loads and store (`mxu_load_a`, `mxu_load_b`, and `mxu_load_c`
+  and `mxu_store!` for `MXUConfig`), each with `Base.@constprop :none`; a narrower cut ran 38%
+  slower. Check that no call remains: `call` in PTX, `s_swappc` in AMD ISA, `OpFunctionCall` in
+  SPIR-V.
+- Compare compile times on one node, in forward and reverse order: they vary up to 4× between nodes.
 
 ## Hardware validation and history
 
